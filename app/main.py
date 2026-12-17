@@ -134,6 +134,57 @@ class AppState:
             })
         return out
 
+    def stats_since_iso(self) -> str | None:
+        since = self.db.get_setting("stats_since")
+        if not since:
+            return None
+        from datetime import date as _date
+        from datetime import datetime as _dt
+
+        from .clock import IST
+
+        d = _date.fromisoformat(since)
+        return to_iso(_dt(d.year, d.month, d.day, tzinfo=IST))
+
+    def strategy_stats(self) -> list[dict]:
+        """Closed-trade performance per strategy (indicator) and mode, from the optional start date."""
+        since = self.stats_since_iso()
+        sql = "SELECT indicator, mode, realized_pnl, exit_reason, exit_time FROM positions WHERE status='CLOSED'"
+        args: list = []
+        if since:
+            sql += " AND exit_time>=?"
+            args.append(since)
+        closed = self.db.all(sql, args)
+        lo, hi = self.engine.today_bounds()
+        active = self.db.all("SELECT indicator, mode FROM positions WHERE status IN ('PENDING','OPEN','EXITING')")
+        configured = {i["name"]: i for i in self.indicators()}
+        mode = self.settings.trading_mode
+        keys = {(n, mode) for n in configured} | {(r["indicator"], r["mode"]) for r in closed + active}
+        out = []
+        for name, m in sorted(keys):
+            rows = [r for r in closed if r["indicator"] == name and r["mode"] == m]
+            pnls = [D(r["realized_pnl"]) or Decimal(0) for r in rows]
+            reasons = [r["exit_reason"] or "" for r in rows]
+            today = [D(r["realized_pnl"]) or Decimal(0) for r in rows if lo <= (r["exit_time"] or "") < hi]
+            wins = sum(1 for x in pnls if x > 0)
+            targets = sum(1 for x in reasons if x == "TARGET")
+            stops = sum(1 for x in reasons if x.startswith(("STOP_LOSS", "TRAIL_STOP")))
+            ind = configured.get(name, {})
+            out.append({
+                "indicator": name, "mode": m, "configured": name in configured,
+                "enabled": bool(ind.get("enabled", False)),
+                "sides": "/".join({"C": "CE", "P": "PE"}[x] for x in ind.get("sides", [])),
+                "trades": len(rows), "wins": wins, "losses": sum(1 for x in pnls if x < 0),
+                "win_rate": f"{wins * 100 / len(rows):.0f}%" if rows else "",
+                "targets": targets, "stops": stops, "other_exits": len(rows) - targets - stops,
+                "total_pnl": str(sum(pnls, Decimal(0))),
+                "avg_pnl": str((sum(pnls, Decimal(0)) / len(rows)).quantize(Decimal("0.01"))) if rows else None,
+                "best": str(max(pnls)) if pnls else None, "worst": str(min(pnls)) if pnls else None,
+                "today_trades": len(today), "today_pnl": str(sum(today, Decimal(0))),
+                "open": sum(1 for a in active if a["indicator"] == name and a["mode"] == m),
+            })
+        return out
+
     def snapshot(self) -> dict:
         db = self.db
         active = db.all("SELECT * FROM positions WHERE status IN ('PENDING','OPEN','EXITING') ORDER BY id DESC")
@@ -180,6 +231,8 @@ class AppState:
                         "open": len(active), "entry_block": self.engine.entry_block_reason()},
             "positions": rows,
             "events": events,
+            "strategies": self.strategy_stats(),
+            "stats_since": self.db.get_setting("stats_since"),
         }
 
 
@@ -378,6 +431,7 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
                      "user_id": st.kite.user_id()},
             "elastic_ip": settings.configured_elastic_ip, "ip_check": st.db.get_setting("ip_check"),
             "host": settings.public_hostname, "msg": request.query_params.get("msg"),
+            "stats_since": st.db.get_setting("stats_since") or "",
         })
 
     @app.get("/api/state")
@@ -465,6 +519,15 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
                 date.fromisoformat(expiry)
         except Exception as exc:  # noqa: BLE001
             return back(f"Not saved: {exc}")
+        stats_since = str(form.get("stats_since", "")).strip() or None
+        if stats_since:
+            try:
+                from datetime import date as _date
+
+                _date.fromisoformat(stats_since)
+            except ValueError:
+                return back("Not saved: performance start date must be YYYY-MM-DD")
+        st.db.set_setting("stats_since", stats_since)
         st.db.set_setting("lots", lots)
         st.db.set_setting("option_expiry", expiry)
         st.db.set_setting("option_strike", strike)

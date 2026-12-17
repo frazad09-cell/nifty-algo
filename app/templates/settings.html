@@ -62,6 +62,7 @@
   <label>Lots per trade <input type="number" name="lots" min="1" max="10" value="{{ lots }}"></label>
   <label>Expiry override (YYYY-MM-DD, blank = nearest unexpired) <input name="expiry" value="{{ expiry }}"></label>
   <label>Strike override (blank = nearest to fresh spot) <input name="strike" value="{{ strike }}"></label>
+  <label>Strategy performance counts trades from (YYYY-MM-DD, blank = all) <input name="stats_since" value="{{ stats_since }}"></label>
   <button type="submit">Save</button>
 </section>
 </form>

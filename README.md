@@ -50,6 +50,13 @@ flowchart TD
    * Entry window 09:20–15:00 IST and square-off at 15:15 IST.
    * Every order carries a tag (`NAE<id>`, `NAS<id>`, `NAX<id>`), so after a restart the app finds its orders again instead of sending duplicates.
 
+**Several strategies.** Each indicator in Settings is one strategy with its own CE/PE webhook URLs. In paper mode
+every strategy is an independent book: its own position per contract, trades-per-day and daily-loss limits, so you
+can run several Chartink scanners side by side and compare them in the dashboard's *Strategy performance* table
+(trades, win %, targets, stops, total/average/best/worst P&L; set a start date in Settings to ignore old test trades).
+Global caps `MAX_OPEN_TOTAL` and `MAX_DAILY_LOSS_TOTAL` apply across strategies; in live mode they default to 1 open
+position and MAX_DAILY_LOSS, and one contract is never held twice.
+
 Every position change is one guarded SQL update. After a restart, open positions resume with their saved peak and stop, and a position can never close twice.
 
 ## Run the local demo (no credentials)
@@ -57,7 +64,7 @@ Every position change is one guarded SQL update. After a restart, open positions
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
-pytest                          # 78 tests
+pytest                          # 92 tests
 python scripts/replay_demo.py   # deterministic: webhook -> ATP entry -> every milestone -> target; PE -> stop-loss
 ```
 

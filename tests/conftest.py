@@ -85,9 +85,10 @@ class Harness:
         )
         return cur.lastrowid
 
-    async def signal(self, side="C", source="chartink", spot="24012.35") -> dict:
+    async def signal(self, side="C", source="chartink", spot="24012.35", indicator="nifty_signal") -> dict:
         await self.spot(spot)
-        eid = self.add_event(source=source, side=side)
+        eid = self.add_event(source=source, side=side, indicator=indicator,
+                             key=f"k{self.clock.now().timestamp()}{source}{side}{indicator}")
         await self.engine.process_queue()
         if not self.settings.is_live:
             await self.engine.idle()

@@ -55,6 +55,24 @@
     $("open").textContent = s.summary.open;
     $("kill").textContent = s.kill_switch ? "ON" : "OFF";
 
+    const sb = $("strategies");
+    sb.replaceChildren();
+    $("stats-since").textContent = s.stats_since ? "(from " + s.stats_since + ")" : "(all time)";
+    for (const r of s.strategies || []) {
+      const tr = document.createElement("tr");
+      cell(tr, r.indicator + (r.configured ? (r.enabled ? "" : " (disabled)") : " (removed)"));
+      cell(tr, r.mode.toUpperCase(), r.mode === "live" ? "live" : "");
+      cell(tr, r.sides); cell(tr, r.trades); cell(tr, r.win_rate);
+      cell(tr, r.trades ? r.wins + " / " + r.losses : "");
+      cell(tr, r.targets); cell(tr, r.stops); cell(tr, r.other_exits);
+      cell(tr, money(r.total_pnl), pnlClass(r.total_pnl));
+      cell(tr, money(r.avg_pnl), pnlClass(r.avg_pnl));
+      cell(tr, money(r.best), pnlClass(r.best)); cell(tr, money(r.worst), pnlClass(r.worst));
+      cell(tr, r.today_trades ? r.today_trades + " · " + money(r.today_pnl) : "", pnlClass(r.today_trades ? r.today_pnl : ""));
+      cell(tr, r.open || "");
+      sb.appendChild(tr);
+    }
+
     const pb = $("positions");
     pb.replaceChildren();
     for (const p of s.positions) {

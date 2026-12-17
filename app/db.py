@@ -79,8 +79,10 @@ CREATE TABLE IF NOT EXISTS positions (
     updated_at TEXT NOT NULL,
     version INTEGER NOT NULL DEFAULT 0
 );
--- At most one pending/open position per contract (single trading account).
-CREATE UNIQUE INDEX IF NOT EXISTS uq_active_contract ON positions(instrument_token)
+-- At most one pending/open position per strategy (indicator) and contract. Strategies are
+-- independent paper books; live mode additionally allows only one position per contract.
+DROP INDEX IF EXISTS uq_active_contract;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_active_indicator_contract ON positions(indicator, instrument_token)
     WHERE status IN ('PENDING', 'OPEN', 'EXITING');
 CREATE INDEX IF NOT EXISTS idx_positions_status ON positions(status);
 

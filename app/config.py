@@ -84,7 +84,9 @@ class Settings:
     square_off: time = time(15, 15)
     max_trades_per_day: int = 5
     max_daily_loss: Decimal = Decimal("3000")
-    max_open_positions: int = 1
+    max_open_positions: int = 1       # per strategy (indicator)
+    max_open_total: int = 10          # across all strategies; live default is 1
+    max_daily_loss_total: Decimal = Decimal("0")  # across all strategies; 0 = off (live default: MAX_DAILY_LOSS)
 
     replay_speed: float = 1.0
     enforce_market_hours: bool = True  # paper demo only may switch this off
@@ -97,6 +99,7 @@ class Settings:
 
 def load_settings() -> Settings:
     strike = _get("OPTION_STRIKE")
+    live = (_get("TRADING_MODE", "paper") or "paper").lower() == "live"
     s = Settings(
         trading_mode=(_get("TRADING_MODE", "paper") or "paper").lower(),
         live_confirm=_get("LIVE_TRADING_CONFIRM", "") or "",
@@ -133,6 +136,8 @@ def load_settings() -> Settings:
         max_trades_per_day=_int("MAX_TRADES_PER_DAY", 5),
         max_daily_loss=_dec("MAX_DAILY_LOSS", "3000"),
         max_open_positions=_int("MAX_OPEN_POSITIONS", 1),
+        max_open_total=_int("MAX_OPEN_TOTAL", 1 if live else 10),
+        max_daily_loss_total=_dec("MAX_DAILY_LOSS_TOTAL", (_get("MAX_DAILY_LOSS", "3000") or "3000") if live else "0"),
         replay_speed=float(_get("REPLAY_SPEED", "1.0") or 1.0),
         enforce_market_hours=_bool("ENFORCE_MARKET_HOURS", True),
     )

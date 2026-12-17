@@ -179,7 +179,17 @@ class Engine:
         start = n.replace(hour=0, minute=0, second=0, microsecond=0)
         return to_iso(start), to_iso(start + timedelta(days=1))
 
-    def entry_block_reason(self) -> str | None:
+    def realized_today(self, indicator: str | None = None) -> Decimal:
+        lo, hi = self.today_bounds()
+        sql = "SELECT realized_pnl FROM positions WHERE status='CLOSED' AND exit_time>=? AND exit_time<?"
+        args: list = [lo, hi]
+        if indicator is not None:
+            sql += " AND indicator=?"
+            args.append(indicator)
+        return sum((D(r["realized_pnl"]) or Decimal(0) for r in self.db.all(sql, args)), Decimal(0))
+
+    def entry_block_reason(self, indicator: str | None = None) -> str | None:
+        """Global blocks first, then the per-strategy limits for `indicator`."""
         if self.db.get_setting("kill_switch", False):
             return "KILL_SWITCH"
         n = ist(self.now())
@@ -188,19 +198,20 @@ class Engine:
                 return "MARKET_CLOSED"
             if not (self.settings.entry_start <= n.time() < self.settings.entry_end):
                 return "OUTSIDE_ENTRY_WINDOW"
+        total_cap = self.settings.max_daily_loss_total
+        if total_cap > 0 and self.realized_today() <= -total_cap:
+            return "MAX_DAILY_LOSS_TOTAL"
+        if indicator is None:
+            return None
         lo, hi = self.today_bounds()
         trades = self.db.one(
-            "SELECT COUNT(*) AS n FROM positions WHERE created_at>=? AND created_at<? AND status!='FAILED'",
-            (lo, hi),
+            "SELECT COUNT(*) AS n FROM positions WHERE indicator=? AND created_at>=? AND created_at<? "
+            "AND status!='FAILED'",
+            (indicator, lo, hi),
         )["n"]
         if trades >= self.settings.max_trades_per_day:
             return "MAX_TRADES_PER_DAY"
-        rows = self.db.all(
-            "SELECT realized_pnl FROM positions WHERE status='CLOSED' AND exit_time>=? AND exit_time<?",
-            (lo, hi),
-        )
-        realized = sum((D(r["realized_pnl"]) or Decimal(0) for r in rows), Decimal(0))
-        if realized <= -self.settings.max_daily_loss:
+        if self.realized_today(indicator) <= -self.settings.max_daily_loss:
             return "MAX_DAILY_LOSS"
         return None
 
@@ -235,7 +246,7 @@ class Engine:
         )
 
     async def handle_event(self, ev: dict) -> None:
-        block = self.entry_block_reason()
+        block = self.entry_block_reason(ev["indicator"])
         if block:
             self.finish_event(ev["id"], f"BLOCKED_{block}")
             return
@@ -269,17 +280,24 @@ class Engine:
         now = to_iso(self.now())
         try:
             with self.db.transaction() as conn:
-                active_same = conn.execute(
-                    "SELECT id FROM positions WHERE instrument_token=? AND status IN ('PENDING','OPEN','EXITING')",
-                    (inst.instrument_token,),
-                ).fetchone()
+                active = "status IN ('PENDING','OPEN','EXITING')"
+                # live: one real position per contract across strategies; paper: per strategy
+                same_sql = f"SELECT id FROM positions WHERE instrument_token=? AND {active}"
+                same_args: list = [inst.instrument_token]
+                if not self.settings.is_live:
+                    same_sql += " AND indicator=?"
+                    same_args.append(ev["indicator"])
+                active_same = conn.execute(same_sql, same_args).fetchone()
                 if active_same:
                     raise _Skip("SKIPPED_ACTIVE_POSITION", active_same[0])
-                n_active = conn.execute(
-                    "SELECT COUNT(*) FROM positions WHERE status IN ('PENDING','OPEN','EXITING')"
+                n_strategy = conn.execute(
+                    f"SELECT COUNT(*) FROM positions WHERE indicator=? AND {active}", (ev["indicator"],)
                 ).fetchone()[0]
-                if n_active >= self.settings.max_open_positions:
+                if n_strategy >= self.settings.max_open_positions:
                     raise _Skip("BLOCKED_MAX_OPEN_POSITIONS", None)
+                n_total = conn.execute(f"SELECT COUNT(*) FROM positions WHERE {active}").fetchone()[0]
+                if n_total >= self.settings.max_open_total:
+                    raise _Skip("BLOCKED_MAX_OPEN_TOTAL", None)
                 cur = conn.execute(
                     """INSERT INTO positions(event_id, mode, source, indicator, exchange, tradingsymbol,
                         instrument_token, expiry, strike, option_type, lot_size, tick_size, lots, quantity,
