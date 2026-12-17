@@ -241,7 +241,11 @@ class Engine:
             return
         spot = await self.wait_fresh(NIFTY_SPOT_TOKEN, self.settings.spot_wait_seconds)
         if spot is None:
-            self.finish_event(ev["id"], "ERROR", error="no fresh NIFTY spot price")
+            last = self.quotes.latest(NIFTY_SPOT_TOKEN)
+            detail = "no tick received" if last is None else (
+                f"last tick {int((self.now() - last.received_at).total_seconds())}s ago, "
+                f"exchange time {int((last.received_at - last.exchange_ts).total_seconds()) if last.exchange_ts else '?'}s behind")
+            self.finish_event(ev["id"], "ERROR", error=f"no fresh NIFTY spot price ({detail})")
             return
         expiry = self.db.get_setting("option_expiry", self.settings.option_expiry) or None
         strike_raw = self.db.get_setting(

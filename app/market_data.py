@@ -262,9 +262,9 @@ def parse_kite_tick(raw: dict, received_at: datetime) -> Tick | None:
     atp = raw.get("average_traded_price")
     ts = raw.get("exchange_timestamp") or raw.get("last_trade_time")
     if isinstance(ts, datetime) and ts.tzinfo is None:
-        from .clock import IST
-
-        ts = ts.replace(tzinfo=IST)
+        # kiteconnect builds these with datetime.fromtimestamp(epoch): naive, in the SERVER's
+        # local time zone (UTC on EC2). .timestamp() on a naive value reverses exactly that.
+        ts = datetime.fromtimestamp(ts.timestamp(), tz=timezone.utc)
     return Tick(
         instrument_token=int(raw["instrument_token"]),
         ltp=Decimal(str(ltp)),
