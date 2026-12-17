@@ -235,3 +235,21 @@ def test_websocket_requires_session(client):
     with client.websocket_connect("/ws") as ws:
         data = json.loads(ws.receive_text())
         assert data["mode"] == "paper"
+
+
+def test_same_origin_browser_post_is_accepted(client):
+    # Browsers send Origin on POST; it must match the Host for admin writes to work.
+    csrf = login(client)
+    r = client.post("/admin/rotate-secret", data={"csrf": csrf},
+                    headers={"origin": "http://testserver"}, follow_redirects=False)
+    assert r.status_code == 303
+    assert client.get("/settings").headers["referrer-policy"] == "same-origin"
+
+
+def test_referrer_policy_does_not_make_browsers_send_null_origin(client):
+    # "no-referrer" makes Chrome send `Origin: null` on same-origin form posts, which the
+    # same-origin check rejects. Pages must use a policy that keeps the real Origin.
+    login(client)
+    page = client.get("/settings")
+    assert "no-referrer" not in page.headers["referrer-policy"]
+    assert 'content="no-referrer"' not in page.text
