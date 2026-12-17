@@ -102,6 +102,7 @@ class AppState:
             self.db.set_setting("indicators", [{
                 "name": s.default_indicator, "enabled": True, "chartink": True,
                 "tradingview": s.tradingview_enabled, "sides": ["C", "P"], "chartink_scan_name": "",
+                "chartink_symbol": "NIFTY",
             }])
         if self.db.get_setting("tradingview_enabled") is None:
             self.db.set_setting("tradingview_enabled", s.tradingview_enabled)
@@ -282,6 +283,8 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
             reject = "SOURCE_NOT_ASSIGNED"
         elif alert.side not in ind.get("sides", []):
             reject = "SIDE_NOT_ASSIGNED"
+        elif source == "chartink" and not alert.has_symbol(ind.get("chartink_symbol", "NIFTY")):
+            reject = "SYMBOL_NOT_IN_ALERT"
         key = alert.dedup_key(received)
         try:
             st.db.execute(
@@ -483,6 +486,7 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
                 "tradingview": form.get(f"ind_tradingview_{i}") == "1",
                 "sides": [s for s in ("C", "P") if form.get(f"ind_side_{s}_{i}") == "1"],
                 "chartink_scan_name": str(form.get(f"ind_scan_{i}", "")).strip(),
+                "chartink_symbol": str(form.get(f"ind_symbol_{i}", "NIFTY")).strip().upper(),
             })
         if len({i["name"] for i in indicators}) != len(indicators):
             return back("Not saved: duplicate indicator names")

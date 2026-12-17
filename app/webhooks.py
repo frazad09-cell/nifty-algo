@@ -59,6 +59,13 @@ class Alert:
     stocks: str | None = None
     trigger_prices: str | None = None
 
+    def has_symbol(self, symbol: str | None) -> bool:
+        """True when the Chartink stocks list contains this exact symbol (blank = accept any)."""
+        if not symbol:
+            return True
+        names = [s.strip().upper() for s in (self.stocks or "").split(",")]
+        return symbol.strip().upper() in names
+
     def dedup_key(self, received_at: datetime) -> str:
         day = ist(received_at).date().isoformat()
         if self.source == "chartink":

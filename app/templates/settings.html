@@ -38,6 +38,7 @@
       <label><input type="checkbox" name="ind_side_C_{{ i }}" value="1" {{ 'checked' if 'C' in ind.sides }}> CE (side C)</label>
       <label><input type="checkbox" name="ind_side_P_{{ i }}" value="1" {{ 'checked' if 'P' in ind.sides }}> PE (side P)</label>
       <label>Chartink scan_name must equal (optional) <input name="ind_scan_{{ i }}" value="{{ ind.chartink_scan_name }}"></label>
+      <label>Chartink "stocks" must include symbol (blank = any) <input name="ind_symbol_{{ i }}" value="{{ ind.get('chartink_symbol', 'NIFTY') }}"></label>
       <label><input type="checkbox" name="ind_remove_{{ i }}" value="1"> Remove this indicator</label>
     </div>
   {% endfor %}
@@ -49,6 +50,7 @@
       <input type="hidden" name="ind_chartink_{{ i }}" value="1">
       <input type="hidden" name="ind_side_C_{{ i }}" value="1">
       <input type="hidden" name="ind_side_P_{{ i }}" value="1">
+      <input type="hidden" name="ind_symbol_{{ i }}" value="NIFTY">
       <p class="small">New indicators start enabled for Chartink, CE and PE.</p>
     </div>
   </div>

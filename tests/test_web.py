@@ -253,3 +253,22 @@ def test_referrer_policy_does_not_make_browsers_send_null_origin(client):
     page = client.get("/settings")
     assert "no-referrer" not in page.headers["referrer-policy"]
     assert 'content="no-referrer"' not in page.text
+
+
+def test_chartink_alert_for_banknifty_only_is_ignored(client):
+    body = sample("chartink_ce.json") | {"stocks": "BANKNIFTY", "trigger_prices": "51000"}
+    r = client.post(CK + "?side=C", json=body)
+    assert r.status_code == 202 and r.json()["reason"] == "SYMBOL_NOT_IN_ALERT"
+    both = sample("chartink_ce.json") | {"stocks": "BANKNIFTY, NIFTY", "trigger_prices": "51000,24000",
+                                         "triggered_at": "10:20 am"}
+    assert client.post(CK + "?side=C", json=both).json()["status"] == "queued"
+    statuses = [e["status"] for e in events(client)]
+    assert statuses == ["REJECTED", "QUEUED"]
+
+
+def test_existing_indicator_without_symbol_setting_defaults_to_nifty(client):
+    inds = client.st.indicators()
+    inds[0].pop("chartink_symbol", None)  # indicators saved by the first release
+    client.st.db.set_setting("indicators", inds)
+    body = sample("chartink_ce.json") | {"stocks": "BANKNIFTY"}
+    assert client.post(CK + "?side=C", json=body).json()["reason"] == "SYMBOL_NOT_IN_ALERT"
