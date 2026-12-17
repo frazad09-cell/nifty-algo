@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<section class="status" id="status">
+  <div class="chip" id="chip-time">{{ snap.now }}</div>
+  <div class="chip" id="chip-market">Market data: …</div>
+  <div class="chip" id="chip-kite">Kite: …</div>
+  <div class="chip" id="chip-block">Entries: …</div>
+  <div class="chip" id="chip-ws">Live updates: connecting</div>
+</section>
+
+<section class="summary">
+  <div class="stat"><span>Realized today</span><b id="realized">{{ snap.summary.realized_today }}</b></div>
+  <div class="stat"><span>Unrealized</span><b id="unrealized">{{ snap.summary.unrealized }}</b></div>
+  <div class="stat"><span>Open / pending</span><b id="open">{{ snap.summary.open }}</b></div>
+  <div class="stat kill">
+    <span>Kill switch: <b id="kill">{{ 'ON' if snap.kill_switch else 'OFF' }}</b></span>
+    <form method="post" action="/admin/kill-switch" class="inline">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if snap.kill_switch %}
+        <input type="hidden" name="on" value="0"><button>Turn off (allow entries)</button>
+      {% else %}
+        <input type="hidden" name="on" value="1">
+        <label class="small"><input type="checkbox" name="flatten" value="1"> also close open positions</label>
+        <button class="danger" onclick="return confirm('Stop all new entries?')">Turn ON</button>
+      {% endif %}
+    </form>
+  </div>
+</section>
+
+<h2>Positions</h2>
+<div class="scroll">
+<table>
+  <thead><tr>
+    <th>#</th><th>Mode</th><th>Source</th><th>Indicator</th><th>Contract</th><th>Expiry</th><th>Strike</th><th>CE/PE</th>
+    <th>Qty</th><th>Entry</th><th>LTP</th><th>Next target</th><th>Stop</th><th>Unrealized</th><th>Realized</th>
+    <th>Entry time</th><th>Exit time</th><th>Status</th><th>Exit reason</th><th></th>
+  </tr></thead>
+  <tbody id="positions"></tbody>
+</table>
+</div>
+
+<h2>Recent alerts</h2>
+<div class="scroll">
+<table>
+  <thead><tr><th>#</th><th>Received (IST)</th><th>Source</th><th>Indicator</th><th>Side</th><th>Signal time</th>
+  <th>Status</th><th>Outcome</th><th>Duplicates</th><th>Position</th><th>Error</th></tr></thead>
+  <tbody id="events"></tbody>
+</table>
+</div>
+<script id="initial" type="application/json">{{ snap | tojson }}</script>
+<script>window.CSRF = {{ csrf | tojson }};</script>
+<script src="/static/app.js"></script>
+{% endblock %}

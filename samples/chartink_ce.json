@@ -1,0 +1,9 @@
+{
+  "stocks": "NIFTY",
+  "trigger_prices": "24012.35",
+  "triggered_at": "10:15 am",
+  "scan_name": "NIFTY CE signal",
+  "scan_url": "nifty-ce-signal",
+  "alert_name": "Alert for NIFTY CE signal",
+  "webhook_url": "https://<subdomain>.duckdns.org/webhooks/chartink/nifty_signal/<route-secret>?side=C"
+}

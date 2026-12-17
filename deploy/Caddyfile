@@ -1,0 +1,23 @@
+# /etc/caddy/Caddyfile
+# Caddy gets and renews the Let's Encrypt certificate automatically (ports 80 and 443 must be open).
+# Replace <subdomain> with your DuckDNS name.
+
+<subdomain>.duckdns.org {
+	encode gzip
+	# The app listens only on 127.0.0.1; WebSocket (/ws) is proxied automatically.
+	reverse_proxy 127.0.0.1:8000
+
+	request_body {
+		max_size 64KB
+	}
+
+	# No access log is configured, so webhook route secrets never reach Caddy's logs.
+	# If you add a `log` block, filter the URI, for example:
+	#   log {
+	#       output file /var/log/caddy/nifty-access.log
+	#       format filter {
+	#           request>uri regexp "^(/webhooks/[^/]+/[^/]+/)[^/?]+" "${1}[REDACTED]"
+	#       }
+	#   }
+	# and run `sudo caddy validate --config /etc/caddy/Caddyfile` before reloading.
+}

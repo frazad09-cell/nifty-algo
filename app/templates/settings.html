@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block content %}
+{% if msg %}<p class="msg">{{ msg }}</p>{% endif %}
+
+<section class="card">
+  <h2>Webhook URLs</h2>
+  <p class="small">Copy these into Chartink (Alert → Webhook URL) and TradingView (Alert → Notifications → Webhook URL).
+     They contain a secret: do not share them. Rotate the secret if a URL leaks.</p>
+  {% for u in urls %}
+    <h3>Indicator: {{ u.indicator }}</h3>
+    <div>Chartink CE (buy call)<code class="url">{{ u.chartink_ce }}</code></div>
+    <div>Chartink PE (buy put)<code class="url">{{ u.chartink_pe }}</code></div>
+    <div>TradingView CE and PE (same URL){% if not tv_enabled %} — <b>TradingView is disabled</b>{% endif %}<code class="url">{{ u.tradingview }}</code></div>
+  {% endfor %}
+  <div>TradingView CE alert Message<code class="url">{"underlying":"NIFTY","action":"BUY","side":"C","signal_time":"{{ '{{' }}time{{ '}}' }}"}</code></div>
+  <div>TradingView PE alert Message<code class="url">{"underlying":"NIFTY","action":"BUY","side":"P","signal_time":"{{ '{{' }}time{{ '}}' }}"}</code></div>
+  <form method="post" action="/admin/rotate-secret">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="danger" onclick="return confirm('Old URLs will stop working immediately. Continue?')">Rotate route secret</button>
+  </form>
+</section>
+
+<form method="post" action="/admin/settings">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<section class="card">
+  <h2>Indicators and routing</h2>
+  <p class="small">Each alert is accepted only for an enabled indicator, an assigned source and an assigned side.
+     Saved changes apply to the next alert without a restart.</p>
+  <div class="grid">
+  {% for ind in indicators %}
+    {% set i = loop.index0 %}
+    <div class="card">
+      <label>Name <input name="ind_name" value="{{ ind.name }}" pattern="[A-Za-z0-9_\-]+" required></label>
+      <label><input type="checkbox" name="ind_enabled_{{ i }}" value="1" {{ 'checked' if ind.enabled }}> Enabled</label>
+      <label><input type="checkbox" name="ind_chartink_{{ i }}" value="1" {{ 'checked' if ind.chartink }}> Chartink</label>
+      <label><input type="checkbox" name="ind_tradingview_{{ i }}" value="1" {{ 'checked' if ind.tradingview }}> TradingView</label>
+      <label><input type="checkbox" name="ind_side_C_{{ i }}" value="1" {{ 'checked' if 'C' in ind.sides }}> CE (side C)</label>
+      <label><input type="checkbox" name="ind_side_P_{{ i }}" value="1" {{ 'checked' if 'P' in ind.sides }}> PE (side P)</label>
+      <label>Chartink scan_name must equal (optional) <input name="ind_scan_{{ i }}" value="{{ ind.chartink_scan_name }}"></label>
+      <label><input type="checkbox" name="ind_remove_{{ i }}" value="1"> Remove this indicator</label>
+    </div>
+  {% endfor %}
+    {% set i = indicators|length %}
+    <div class="card">
+      <b>Add indicator</b>
+      <label>Name <input name="ind_name" value="" pattern="[A-Za-z0-9_\-]*"></label>
+      <input type="hidden" name="ind_enabled_{{ i }}" value="1">
+      <input type="hidden" name="ind_chartink_{{ i }}" value="1">
+      <input type="hidden" name="ind_side_C_{{ i }}" value="1">
+      <input type="hidden" name="ind_side_P_{{ i }}" value="1">
+      <p class="small">New indicators start enabled for Chartink, CE and PE.</p>
+    </div>
+  </div>
+  <label><input type="checkbox" name="tradingview_enabled" value="1" {{ 'checked' if tv_enabled }}> Accept TradingView webhooks (needs a paid TradingView plan with 2FA)</label>
+</section>
+
+<section class="card">
+  <h2>Contract</h2>
+  <label>Lots per trade <input type="number" name="lots" min="1" max="10" value="{{ lots }}"></label>
+  <label>Expiry override (YYYY-MM-DD, blank = nearest unexpired) <input name="expiry" value="{{ expiry }}"></label>
+  <label>Strike override (blank = nearest to fresh spot) <input name="strike" value="{{ strike }}"></label>
+  <button type="submit">Save</button>
+</section>
+</form>
+
+<section class="card">
+  <h2>Zerodha Kite</h2>
+  {% if not kite.configured %}
+    <p>Kite API key/secret are not set on the server. The app runs on the demo replay feed.</p>
+  {% elif kite.logged_in %}
+    <p class="pos">Logged in today{% if kite.user_id %} as {{ kite.user_id }}{% endif %}.</p>
+    <a href="/kite/login">Log in again</a>
+  {% else %}
+    <p class="neg">Daily login needed (Kite tokens expire every morning).</p>
+    <a href="/kite/login"><button type="button">Log in to Kite</button></a>
+  {% endif %}
+  <p class="small">Kite app Redirect URL must be <code>https://{{ host }}/kite/callback</code></p>
+</section>
+
+<section class="card">
+  <h2>Outbound IP (Zerodha static IP)</h2>
+  <p>Saved Elastic IP (server config): <b>{{ elastic_ip or "not set" }}</b></p>
+  {% if ip_check %}
+    <p>Last check {{ ip_check.at }}: observed <b>{{ ip_check.observed or "error" }}</b>
+      — {% if ip_check.match %}<span class="pos">matches</span>{% else %}<span class="neg">does NOT match</span>{% endif %}
+      {% if ip_check.error %}<br><span class="neg">{{ ip_check.error }}</span>{% endif %}</p>
+  {% else %}<p>Not verified yet.</p>{% endif %}
+  <form method="post" action="/admin/check-ip"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Verify outbound IP now</button></form>
+  <p class="small">Saving the IP here does not change AWS or Zerodha. Associate the Elastic IP in AWS and whitelist it in the
+    Kite developer console (Profile → IP Whitelist) yourself.</p>
+</section>
+{% endblock %}

@@ -1,0 +1,557 @@
+"""FastAPI application: webhooks, owner dashboard (WebSocket), settings, Kite login."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import secrets
+import sqlite3
+import uuid
+from contextlib import asynccontextmanager
+from decimal import Decimal
+from pathlib import Path
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from .auth import COOKIE, LoginThrottle, SessionStore, verify_password
+from .broker import KiteBroker
+from .clock import Clock, ist, ist_str, to_iso
+from .config import Settings, load_settings
+from .db import Database
+from .engine import D, Engine
+from .instruments import DemoInstrumentSource, InstrumentResolver, KiteInstrumentSource
+from .kite_session import KiteSession
+from .market_data import KiteFeed, MarketFeed, ReplayFeed
+from .webhooks import (
+    MAX_BODY,
+    PayloadError,
+    decode_body,
+    install_log_redaction,
+    parse_chartink,
+    parse_tradingview,
+)
+
+log = logging.getLogger("nifty.web")
+BASE = Path(__file__).parent
+templates = Jinja2Templates(directory=str(BASE / "templates"))
+templates.env.filters["ist"] = ist_str
+
+
+class Broadcaster:
+    def __init__(self) -> None:
+        self.clients: set[WebSocket] = set()
+        self.dirty = asyncio.Event()
+
+    def notify(self) -> None:
+        self.dirty.set()
+
+    async def run(self, snapshot) -> None:
+        while True:
+            await self.dirty.wait()
+            await asyncio.sleep(0.3)  # coalesce bursts
+            self.dirty.clear()
+            if not self.clients:
+                continue
+            payload = json.dumps(snapshot(), default=str)
+            for ws in list(self.clients):
+                try:
+                    await ws.send_text(payload)
+                except Exception:  # noqa: BLE001
+                    self.clients.discard(ws)
+
+
+class AppState:
+    def __init__(self, settings: Settings, clock: Clock, feed: MarketFeed | None = None,
+                 broker=None, instrument_source=None, kite_factory=None) -> None:
+        self.settings = settings
+        self.clock = clock
+        self.db = Database(settings.database_path)
+        self.sessions = SessionStore(self.db, clock, settings.session_hours)
+        self.throttle = LoginThrottle()
+        self.broadcaster = Broadcaster()
+        self.kite = KiteSession(self.db, clock, settings.kite_api_key, settings.kite_api_secret,
+                                settings.kite_access_token, kite_factory)
+        self._init_settings()
+        if feed is None:
+            if settings.market_data == "kite":
+                feed = KiteFeed(settings.kite_api_key, self.kite.access_token)
+            else:
+                feed = ReplayFeed(256265, clock.now, interval_s=1.0 / max(settings.replay_speed, 0.01))
+        if instrument_source is None:
+            if settings.market_data == "kite":
+                instrument_source = KiteInstrumentSource(_LazyKite(self.kite))
+            else:
+                instrument_source = DemoInstrumentSource(ist(clock.now()).date())
+        if settings.is_live and broker is None:
+            broker = KiteBroker(_LazyKite(self.kite))
+        self.feed = feed
+        self.resolver = InstrumentResolver(instrument_source)
+        self.engine = Engine(self.db, settings, clock, feed, self.resolver, broker,
+                             notify=self.broadcaster.notify)
+
+    def _init_settings(self) -> None:
+        s = self.settings
+        if self.db.get_setting("route_secret") is None:
+            self.db.set_setting("route_secret", s.route_secret or secrets.token_urlsafe(24))
+        if self.db.get_setting("indicators") is None:
+            self.db.set_setting("indicators", [{
+                "name": s.default_indicator, "enabled": True, "chartink": True,
+                "tradingview": s.tradingview_enabled, "sides": ["C", "P"], "chartink_scan_name": "",
+            }])
+        if self.db.get_setting("tradingview_enabled") is None:
+            self.db.set_setting("tradingview_enabled", s.tradingview_enabled)
+
+    # ---------------------------------------------------------------- helpers
+    def route_secret(self) -> str:
+        return self.db.get_setting("route_secret")
+
+    def indicators(self) -> list[dict]:
+        return self.db.get_setting("indicators", [])
+
+    def indicator(self, name: str) -> dict | None:
+        for ind in self.indicators():
+            if ind["name"] == name:
+                return ind
+        return None
+
+    def webhook_urls(self) -> list[dict]:
+        host = self.settings.public_hostname
+        secret = self.route_secret()
+        out = []
+        for ind in self.indicators():
+            base = f"https://{host}/webhooks"
+            out.append({
+                "indicator": ind["name"],
+                "chartink_ce": f"{base}/chartink/{ind['name']}/{secret}?side=C",
+                "chartink_pe": f"{base}/chartink/{ind['name']}/{secret}?side=P",
+                "tradingview": f"{base}/tradingview/{ind['name']}/{secret}",
+            })
+        return out
+
+    def snapshot(self) -> dict:
+        db = self.db
+        active = db.all("SELECT * FROM positions WHERE status IN ('PENDING','OPEN','EXITING') ORDER BY id DESC")
+        recent = db.all("SELECT * FROM positions WHERE status IN ('CLOSED','FAILED') ORDER BY id DESC LIMIT 50")
+        events = db.all("SELECT id, source, indicator, side, received_at, status, outcome, error, "
+                        "duplicate_count, position_id, scan_name, signal_time_raw "
+                        "FROM events ORDER BY id DESC LIMIT 30")
+        lo, hi = self.engine.today_bounds()
+        closed_today = db.all("SELECT realized_pnl FROM positions WHERE status='CLOSED' AND exit_time>=? AND exit_time<?",
+                              (lo, hi))
+        realized = sum((D(r["realized_pnl"]) or Decimal(0) for r in closed_today), Decimal(0))
+        rows = []
+        unrealized_total = Decimal(0)
+        for p in active + recent:
+            entry, ltp = D(p["entry_price"]), D(p["ltp"])
+            unreal = None
+            if p["status"] in ("OPEN", "EXITING") and entry is not None and ltp is not None:
+                unreal = (ltp - entry) * int(p["quantity"])
+                unrealized_total += unreal
+            rows.append({
+                "id": p["id"], "mode": p["mode"], "source": p["source"], "indicator": p["indicator"],
+                "contract": p["tradingsymbol"], "expiry": p["expiry"], "strike": p["strike"],
+                "side": p["option_type"], "quantity": p["quantity"], "lots": p["lots"],
+                "entry_price": p["entry_price"], "ltp": p["ltp"], "next_target": p["display_target"],
+                "stop": p["stop_price"], "stop_floor": p["stop_floor"], "peak_pnl": p["peak_pnl"],
+                "unrealized_pnl": str(unreal) if unreal is not None else None,
+                "realized_pnl": p["realized_pnl"], "entry_time": ist_str(p["entry_time"]),
+                "exit_time": ist_str(p["exit_time"]), "status": p["status"],
+                "exit_reason": p["exit_reason"], "error": p["error"],
+                "needs_attention": p["needs_attention"], "created_at": ist_str(p["created_at"]),
+            })
+        for e in events:
+            e["received_at"] = ist_str(e["received_at"])
+        return {
+            "mode": self.settings.trading_mode,
+            "now": ist(self.clock.now()).strftime("%d-%b-%Y %H:%M:%S IST"),
+            "kill_switch": bool(db.get_setting("kill_switch", False)),
+            "market": self.feed.status(),
+            "kite": {"configured": self.kite.configured, "logged_in": self.kite.logged_in_today(),
+                     "user_id": self.kite.user_id()},
+            "elastic_ip": self.settings.configured_elastic_ip,
+            "ip_check": db.get_setting("ip_check"),
+            "summary": {"realized_today": str(realized), "unrealized": str(unrealized_total),
+                        "open": len(active), "entry_block": self.engine.entry_block_reason()},
+            "positions": rows,
+            "events": events,
+        }
+
+
+class _LazyKite:
+    """Defers building KiteConnect until first use so the app starts before the daily login."""
+
+    def __init__(self, session: KiteSession) -> None:
+        self._session = session
+
+    def __getattr__(self, item):
+        return getattr(self._session.kite(), item)
+
+
+def create_app(settings: Settings | None = None, clock: Clock | None = None, feed: MarketFeed | None = None,
+               broker=None, instrument_source=None, kite_factory=None, start_engine: bool = True) -> FastAPI:
+    settings = settings or load_settings()
+    clock = clock or Clock()
+    install_log_redaction()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        st = AppState(settings, clock, feed, broker, instrument_source, kite_factory)
+        app.state.s = st
+        bg = asyncio.create_task(st.broadcaster.run(st.snapshot))
+        if start_engine:
+            await st.engine.start()
+        log.warning("started in %s mode (market data: %s)", settings.trading_mode.upper(), settings.market_data)
+        try:
+            yield
+        finally:
+            bg.cancel()
+            if start_engine:
+                await st.engine.stop()
+            st.db.close()
+
+    app = FastAPI(title="nifty-algo", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.mount("/static", StaticFiles(directory=str(BASE / "static")), name="static")
+
+    def S(request: Request) -> AppState:
+        return request.app.state.s
+
+    def session_of(request: Request) -> dict | None:
+        return S(request).sessions.get(request.cookies.get(COOKIE))
+
+    def same_origin(request: Request) -> bool:
+        origin = request.headers.get("origin")
+        if not origin:
+            return True
+        return urlparse(origin).netloc == request.headers.get("host")
+
+    async def require_csrf(request: Request) -> dict | None:
+        sess = session_of(request)
+        if sess is None or not same_origin(request):
+            return None
+        token = request.headers.get("x-csrf-token")
+        if token is None:
+            form = await request.form()
+            token = form.get("csrf")
+        if not token or not secrets.compare_digest(str(token), sess["csrf"]):
+            return None
+        return sess
+
+    # ------------------------------------------------------------ health
+    @app.get("/healthz")
+    async def healthz(request: Request):
+        return {"ok": True, "mode": settings.trading_mode}
+
+    # ------------------------------------------------------------ webhooks
+    async def accept(request: Request, source: str, indicator: str, secret: str) -> Response:
+        st = S(request)
+        if not secrets.compare_digest(secret.encode(), st.route_secret().encode()):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        ind = st.indicator(indicator)
+        if ind is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        if source == "tradingview" and not st.db.get_setting("tradingview_enabled", False):
+            return JSONResponse({"error": "tradingview source disabled"}, status_code=403)
+        body = await request.body()
+        received = st.clock.now()
+        try:
+            data = decode_body(body, request.headers.get("content-type"))
+            if source == "chartink":
+                alert = parse_chartink(data, indicator, request.query_params.get("side"),
+                                       ind.get("chartink_scan_name") or None)
+            else:
+                alert = parse_tradingview(data, indicator)
+        except (PayloadError, UnicodeDecodeError) as exc:
+            st.db.execute(
+                "INSERT INTO events(source, indicator, side, received_at, dedup_key, raw_payload, status, outcome, error) "
+                "VALUES (?,?,?,?,?,?, 'REJECTED', 'INVALID_PAYLOAD', ?)",
+                (source, indicator, None, to_iso(received), f"rejected-{uuid.uuid4()}",
+                 body[:2000].decode("utf-8", "replace"), str(exc)),
+            )
+            st.broadcaster.notify()
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+        reject = None
+        if not ind.get("enabled", True):
+            reject = "INDICATOR_DISABLED"
+        elif not ind.get(source, False):
+            reject = "SOURCE_NOT_ASSIGNED"
+        elif alert.side not in ind.get("sides", []):
+            reject = "SIDE_NOT_ASSIGNED"
+        key = alert.dedup_key(received)
+        try:
+            st.db.execute(
+                """INSERT INTO events(source, indicator, side, received_at, dedup_key, raw_payload, signal_time_raw,
+                       scan_name, alert_name, stocks, trigger_prices, status, outcome)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (alert.source, indicator, alert.side, to_iso(received), key, alert.stored_payload(),
+                 alert.signal_time_raw, alert.scan_name, alert.alert_name, alert.stocks, alert.trigger_prices,
+                 "REJECTED" if reject else "QUEUED", reject),
+            )
+        except sqlite3.IntegrityError:
+            st.db.execute("UPDATE events SET duplicate_count=duplicate_count+1, last_duplicate_at=? WHERE dedup_key=?",
+                          (to_iso(received), key))
+            st.broadcaster.notify()
+            return JSONResponse({"status": "duplicate"}, status_code=200)
+        st.broadcaster.notify()
+        if reject:
+            return JSONResponse({"status": "ignored", "reason": reject}, status_code=202)
+        st.engine.wake.set()
+        return JSONResponse({"status": "queued"}, status_code=202)
+
+    @app.post("/webhooks/chartink/{indicator}/{secret}")
+    async def chartink(request: Request, indicator: str, secret: str):
+        return await accept(request, "chartink", indicator, secret)
+
+    @app.post("/webhooks/tradingview/{indicator}/{secret}")
+    async def tradingview(request: Request, indicator: str, secret: str):
+        return await accept(request, "tradingview", indicator, secret)
+
+    # ------------------------------------------------------------ auth
+    @app.get("/login", response_class=HTMLResponse)
+    async def login_page(request: Request):
+        return templates.TemplateResponse(request, "login.html", {"error": None})
+
+    @app.post("/login")
+    async def login(request: Request):
+        st = S(request)
+        ip = request.client.host if request.client else "?"
+        if st.throttle.blocked(ip):
+            return templates.TemplateResponse(request, "login.html", {"error": "Too many attempts. Wait 5 minutes."},
+                                              status_code=429)
+        form = await request.form()
+        ok = (
+            secrets.compare_digest(str(form.get("username", "")), settings.admin_username)
+            and bool(settings.admin_password_hash)
+            and verify_password(str(form.get("password", "")), settings.admin_password_hash)
+        )
+        if not ok:
+            st.throttle.fail(ip)
+            return templates.TemplateResponse(request, "login.html", {"error": "Wrong username or password"},
+                                              status_code=401)
+        st.throttle.reset(ip)
+        token, _ = st.sessions.create()
+        resp = RedirectResponse("/", status_code=303)
+        resp.set_cookie(COOKIE, token, httponly=True, secure=settings.cookie_secure, samesite="lax",
+                        max_age=settings.session_hours * 3600)
+        return resp
+
+    @app.post("/logout")
+    async def logout(request: Request):
+        if await require_csrf(request):
+            S(request).sessions.delete(request.cookies.get(COOKIE))
+        resp = RedirectResponse("/login", status_code=303)
+        resp.delete_cookie(COOKIE)
+        return resp
+
+    # ------------------------------------------------------------ pages
+    @app.get("/", response_class=HTMLResponse)
+    async def dashboard(request: Request):
+        sess = session_of(request)
+        if sess is None:
+            return RedirectResponse("/login", status_code=303)
+        st = S(request)
+        return templates.TemplateResponse(request, "dashboard.html", {
+            "csrf": sess["csrf"], "snap": st.snapshot(), "mode": settings.trading_mode,
+        })
+
+    @app.get("/settings", response_class=HTMLResponse)
+    async def settings_page(request: Request):
+        sess = session_of(request)
+        if sess is None:
+            return RedirectResponse("/login", status_code=303)
+        st = S(request)
+        return templates.TemplateResponse(request, "settings.html", {
+            "csrf": sess["csrf"], "mode": settings.trading_mode, "urls": st.webhook_urls(),
+            "indicators": st.indicators(), "tv_enabled": st.db.get_setting("tradingview_enabled", False),
+            "lots": st.db.get_setting("lots", settings.lots),
+            "expiry": st.db.get_setting("option_expiry", settings.option_expiry) or "",
+            "strike": st.db.get_setting("option_strike", str(settings.option_strike or "")) or "",
+            "kite": {"configured": st.kite.configured, "logged_in": st.kite.logged_in_today(),
+                     "user_id": st.kite.user_id()},
+            "elastic_ip": settings.configured_elastic_ip, "ip_check": st.db.get_setting("ip_check"),
+            "host": settings.public_hostname, "msg": request.query_params.get("msg"),
+        })
+
+    @app.get("/api/state")
+    async def api_state(request: Request):
+        if session_of(request) is None:
+            return JSONResponse({"error": "login required"}, status_code=401)
+        return JSONResponse(json.loads(json.dumps(S(request).snapshot(), default=str)))
+
+    @app.get("/api/positions/{pid}/log")
+    async def position_log(request: Request, pid: int):
+        if session_of(request) is None:
+            return JSONResponse({"error": "login required"}, status_code=401)
+        rows = S(request).db.all("SELECT at, kind, detail FROM position_log WHERE position_id=? ORDER BY id", (pid,))
+        for r in rows:
+            r["at"] = ist_str(r["at"])
+        return rows
+
+    @app.websocket("/ws")
+    async def ws(websocket: WebSocket):
+        st: AppState = websocket.app.state.s
+        sess = st.sessions.get(websocket.cookies.get(COOKIE))
+        origin = websocket.headers.get("origin")
+        if sess is None or (origin and urlparse(origin).netloc != websocket.headers.get("host")):
+            await websocket.close(code=4401)
+            return
+        await websocket.accept()
+        st.broadcaster.clients.add(websocket)
+        try:
+            await websocket.send_text(json.dumps(st.snapshot(), default=str))
+            while True:
+                await websocket.receive_text()
+        except WebSocketDisconnect:
+            pass
+        finally:
+            st.broadcaster.clients.discard(websocket)
+
+    # ------------------------------------------------------------ admin writes (CSRF)
+    def back(msg: str, to: str = "/settings") -> RedirectResponse:
+        return RedirectResponse(f"{to}?msg={msg}", status_code=303)
+
+    @app.post("/admin/kill-switch")
+    async def kill_switch(request: Request):
+        if not await require_csrf(request):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        st = S(request)
+        form = await request.form()
+        on = form.get("on") == "1"
+        st.db.set_setting("kill_switch", on)
+        if on and form.get("flatten") == "1":
+            await st.engine.flatten_all("KILL_SWITCH")
+        st.broadcaster.notify()
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/admin/positions/{pid}/close")
+    async def close_position(request: Request, pid: int):
+        if not await require_csrf(request):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        await S(request).engine.exit_position(pid, "MANUAL")
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/admin/rotate-secret")
+    async def rotate_secret(request: Request):
+        if not await require_csrf(request):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        S(request).db.set_setting("route_secret", secrets.token_urlsafe(24))
+        return back("Secret rotated. Update the URLs in Chartink/TradingView.")
+
+    @app.post("/admin/settings")
+    async def save_settings(request: Request):
+        if not await require_csrf(request):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        st = S(request)
+        form = await request.form()
+        try:
+            lots = int(form.get("lots", "1"))
+            if not 1 <= lots <= 10:
+                raise ValueError("lots must be 1-10")
+            expiry = str(form.get("expiry", "")).strip() or None
+            strike = str(form.get("strike", "")).strip() or None
+            if strike:
+                Decimal(strike)
+            if expiry:
+                from datetime import date
+
+                date.fromisoformat(expiry)
+        except Exception as exc:  # noqa: BLE001
+            return back(f"Not saved: {exc}")
+        st.db.set_setting("lots", lots)
+        st.db.set_setting("option_expiry", expiry)
+        st.db.set_setting("option_strike", strike)
+        st.db.set_setting("tradingview_enabled", form.get("tradingview_enabled") == "1")
+        names = form.getlist("ind_name")
+        indicators = []
+        for i, name in enumerate(names):
+            name = str(name).strip()
+            if not name:
+                continue
+            if not all(c.isalnum() or c in "-_" for c in name) or len(name) > 40:
+                return back(f"Not saved: indicator name {name!r} may use letters, digits, - and _ only")
+            if form.get(f"ind_remove_{i}") == "1":
+                continue
+            indicators.append({
+                "name": name,
+                "enabled": form.get(f"ind_enabled_{i}") == "1",
+                "chartink": form.get(f"ind_chartink_{i}") == "1",
+                "tradingview": form.get(f"ind_tradingview_{i}") == "1",
+                "sides": [s for s in ("C", "P") if form.get(f"ind_side_{s}_{i}") == "1"],
+                "chartink_scan_name": str(form.get(f"ind_scan_{i}", "")).strip(),
+            })
+        if len({i["name"] for i in indicators}) != len(indicators):
+            return back("Not saved: duplicate indicator names")
+        st.db.set_setting("indicators", indicators)
+        st.broadcaster.notify()
+        return back("Saved. Changes apply to the next alert.")
+
+    @app.post("/admin/check-ip")
+    async def check_ip(request: Request):
+        if not await require_csrf(request):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        import httpx
+
+        st = S(request)
+        try:
+            async with httpx.AsyncClient(timeout=5) as client:
+                r = await client.get("https://checkip.amazonaws.com")
+                observed = r.text.strip()
+            result = {"observed": observed, "configured": settings.configured_elastic_ip,
+                      "match": observed == settings.configured_elastic_ip, "at": ist_str(to_iso(st.clock.now()))}
+        except Exception as exc:  # noqa: BLE001
+            result = {"observed": None, "configured": settings.configured_elastic_ip, "match": False,
+                      "error": str(exc), "at": ist_str(to_iso(st.clock.now()))}
+        st.db.set_setting("ip_check", result)
+        return back("IP checked")
+
+    # ------------------------------------------------------------ Kite daily login
+    @app.get("/kite/login")
+    async def kite_login(request: Request):
+        if session_of(request) is None:
+            return RedirectResponse("/login", status_code=303)
+        st = S(request)
+        if not st.kite.configured:
+            return back("Kite API key/secret are not configured on the server")
+        return RedirectResponse(st.kite.login_url(), status_code=303)
+
+    @app.get("/kite/callback")
+    async def kite_callback(request: Request):
+        if session_of(request) is None:
+            return RedirectResponse("/login", status_code=303)
+        st = S(request)
+        token = request.query_params.get("request_token")
+        if request.query_params.get("status") != "success" or not token:
+            return back("Kite login was not completed")
+        try:
+            await asyncio.to_thread(st.kite.complete_login, token)
+        except Exception as exc:  # noqa: BLE001
+            log.error("kite login failed: %s", exc)
+            return back("Kite login failed. Try again.")
+        if settings.market_data == "kite":
+            await st.feed.stop()
+            await st.feed.start()
+            st.resolver._loaded_on = None  # reload instruments with the new session
+        return back("Kite login OK for today")
+
+    @app.middleware("http")
+    async def limit_body(request: Request, call_next):
+        length = request.headers.get("content-length")
+        if length and length.isdigit() and int(length) > MAX_BODY:
+            return JSONResponse({"error": "payload too large"}, status_code=413)
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    return app
+
+
+def app_factory() -> FastAPI:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    return create_app()

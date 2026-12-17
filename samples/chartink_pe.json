@@ -1,0 +1,9 @@
+{
+  "stocks": "NIFTY",
+  "trigger_prices": "23988.10",
+  "triggered_at": "11:42 am",
+  "scan_name": "NIFTY PE signal",
+  "scan_url": "nifty-pe-signal",
+  "alert_name": "Alert for NIFTY PE signal",
+  "webhook_url": "https://<subdomain>.duckdns.org/webhooks/chartink/nifty_signal/<route-secret>?side=P"
+}

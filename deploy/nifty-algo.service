@@ -1,0 +1,29 @@
+# /etc/systemd/system/nifty-algo.service
+[Unit]
+Description=NIFTY algo (webhooks + trading engine)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=niftyalgo
+Group=niftyalgo
+WorkingDirectory=/opt/nifty-algo
+EnvironmentFile=/etc/nifty-algo/env
+# One worker only: the engine owns all trading decisions in a single process.
+ExecStart=/opt/nifty-algo/.venv/bin/uvicorn app.main:app_factory --factory \
+    --host 127.0.0.1 --port 8000 --workers 1 \
+    --proxy-headers --forwarded-allow-ips 127.0.0.1
+Restart=always
+RestartSec=3
+TimeoutStopSec=20
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/nifty-algo/data
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

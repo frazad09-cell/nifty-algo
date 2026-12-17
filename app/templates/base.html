@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{% block title %}NIFTY algo{% endblock %}</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+{% if mode %}
+<div class="banner {{ 'live' if mode == 'live' else 'paper' }}">
+  {% if mode == 'live' %}LIVE TRADING — REAL ORDERS ON YOUR ZERODHA ACCOUNT{% else %}PAPER TRADING — NO REAL ORDERS{% endif %}
+</div>
+<nav>
+  <a href="/">Dashboard</a>
+  <a href="/settings">Settings</a>
+  <form method="post" action="/logout" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="link">Log out</button></form>
+</nav>
+{% endif %}
+<main>
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

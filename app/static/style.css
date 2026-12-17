@@ -1,0 +1,41 @@
+:root { color-scheme: light dark; --ok:#1a7f37; --bad:#c62828; --warn:#a15c00; --line:#8884; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { padding: 12px 18px 40px; }
+.banner { padding: 8px 18px; font-weight: 600; letter-spacing: .02em; color: #fff; }
+.banner.paper { background: #2f6f4f; }
+.banner.live { background: #b3261e; }
+nav { display: flex; gap: 16px; align-items: center; padding: 8px 18px; border-bottom: 1px solid var(--line); }
+nav a { text-decoration: none; font-weight: 500; }
+form.inline { display: inline; }
+button { font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--line); cursor: pointer; }
+button.link { border: 0; background: none; text-decoration: underline; padding: 0; }
+button.danger { background: #b3261e; color: #fff; border-color: #b3261e; }
+button.small { padding: 2px 8px; font-size: 12px; }
+.status, .summary { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0 14px; }
+.chip { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); }
+.chip.ok { border-color: var(--ok); color: var(--ok); }
+.chip.bad { border-color: var(--bad); color: var(--bad); }
+.chip.warn { border-color: var(--warn); color: var(--warn); }
+.stat { border: 1px solid var(--line); border-radius: 10px; padding: 8px 14px; min-width: 150px; }
+.stat span { display: block; font-size: 12px; opacity: .75; }
+.stat b { font-size: 18px; }
+.stat.kill b { font-size: 14px; }
+.small { font-size: 12px; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+th { font-size: 12px; opacity: .8; }
+.pos { color: var(--ok); }
+.neg { color: var(--bad); }
+td.live { color: var(--bad); font-weight: 600; }
+tr.attention { background: #c6282822; }
+.st-OPEN { font-weight: 600; }
+.card { border: 1px solid var(--line); border-radius: 10px; padding: 14px 18px; margin: 0 0 16px; }
+.card.narrow { max-width: 360px; margin: 40px auto; }
+label { display: block; margin: 8px 0; }
+input[type=text], input:not([type]), input[type=password], input[type=number], input[type=date] { padding: 5px 8px; font: inherit; width: 100%; max-width: 360px; }
+.error { color: var(--bad); }
+.msg { padding: 8px 12px; border-left: 4px solid var(--ok); background: #1a7f3714; }
+code.url { display: block; padding: 6px 8px; border: 1px dashed var(--line); word-break: break-all; user-select: all; margin: 4px 0 8px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }

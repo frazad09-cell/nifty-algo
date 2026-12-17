@@ -1,0 +1,6 @@
+fastapi==0.168.1
+uvicorn[standard]==0.54.0
+jinja2==3.1.6
+python-multipart==0.0.32
+httpx==0.29.0
+kiteconnect==5.2.2

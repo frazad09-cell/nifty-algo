@@ -1,0 +1,18 @@
+[project]
+name = "nifty-algo"
+version = "0.1.0"
+description = "NIFTY options alert trader: paper by default, optional live orders for one Zerodha account"
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore:coroutine 'Engine.live_entry' was never awaited:RuntimeWarning"]
