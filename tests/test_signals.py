@@ -1,0 +1,208 @@
+"""Internal signal engine: indicators, the three strategies and the 5-minute runner."""
+
+import math
+from datetime import datetime, timedelta
+
+import pytest
+
+from app.clock import IST, FakeClock
+from app.signals import indicators as ind
+from app.signals.runner import SignalRunner, floor_5m
+from app.signals.strategies import (
+    STRATEGIES,
+    Candle,
+    DayHLC,
+    bollinger_squeeze,
+    cpr_camarilla_fib,
+    entry_signal,
+    macd_momentum,
+)
+
+from .conftest import Harness
+
+DAY = datetime(2026, 12, 16, tzinfo=IST)  # Wednesday
+
+
+def bars(closes, start=None, spread=2.0):
+    start = start or DAY.replace(hour=9, minute=15)
+    return [Candle(start + timedelta(minutes=5 * i), c, c + spread, c - spread, c) for i, c in enumerate(closes)]
+
+
+# ---------------------------------------------------------------- indicators
+def test_ema_matches_pandas_adjust_false():
+    out = ind.ema([1.0, 2.0, 3.0], 2)
+    assert out[0] == 1.0 and math.isclose(out[1], 5 / 3) and math.isclose(out[2], 23 / 9)
+
+
+def test_rolling_std_is_sample_std_and_quantile_is_linear():
+    assert ind.rolling_std([1, 2, 3, 4], 4)[-1] == pytest.approx(1.2909944, rel=1e-6)
+    assert ind.rolling_std([1, 2, 3], 4) == [None, None, None]
+    assert ind.quantile([1, 2, 3, 4], 0.25) == 1.75
+    assert ind.rolling_quantile([1, 2, None, 4, 5], 2, 0.5) == [None, 1.5, None, None, 4.5]
+
+
+def test_macd_and_bollinger_shapes():
+    close = [100 + i for i in range(40)]
+    line, sig, hist = ind.macd(close)
+    assert len(hist) == 40 and hist[-1] > 0 and line[-1] > sig[-1]
+    mid, up, lo, width = ind.bollinger(close)
+    assert mid[18] is None and mid[19] == pytest.approx(109.5) and up[-1] > mid[-1] > lo[-1] and width[-1] > 0
+
+
+def test_cpr_and_camarilla_levels():
+    lv = ind.cpr_camarilla(24100, 23900, 24050)
+    assert lv["pivot"] == pytest.approx(24016.6667, rel=1e-6)
+    assert lv["cpr_bc"] == pytest.approx(24000) and lv["cpr_tc"] == pytest.approx(24033.3333, rel=1e-6)
+    assert lv["cam_h3"] == pytest.approx(24105) and lv["cam_l3"] == pytest.approx(23995)
+
+
+# ---------------------------------------------------------------- strategies
+def test_entry_only_when_state_changes():
+    assert entry_signal([0, 1]) == 1
+    assert entry_signal([1, 1]) == 0
+    assert entry_signal([1, -1]) == -1
+    assert entry_signal([-1, 0]) == 0
+    assert entry_signal([1]) == 0
+
+
+def test_macd_momentum_turns_bullish_then_bearish():
+    up = [24000 + 3 * i for i in range(30)] + [24090 + 8 * i for i in range(10)]
+    states = macd_momentum(bars(up), {})
+    assert states[-1] == 1
+    down = up + [up[-1] - 15 * i for i in range(1, 12)]
+    assert macd_momentum(bars(down), {})[-1] == -1
+
+
+def test_bollinger_squeeze_breakouts():
+    noisy = [24000 + (6 if i % 2 else -6) for i in range(60)]
+    quiet = [24000 + (0.5 if i % 2 else -0.5) for i in range(30)]
+    up = bollinger_squeeze(bars(noisy + quiet + [24030]), {})
+    assert up[-1] == 1 and entry_signal(up) == 1
+    down = bollinger_squeeze(bars(noisy + quiet + [23970]), {})
+    assert down[-1] == -1
+    no_squeeze = bollinger_squeeze(bars(noisy + [24030]), {})
+    assert no_squeeze[-1] == 0  # breakout without a prior squeeze is ignored
+
+
+def test_cpr_camarilla_fib_long_and_short():
+    prev = {DAY.date(): DayHLC(24100, 23900, 24000)}  # P=BC=TC=24000, H3=24055, L3=23945
+    base = [24000 + (3 if i % 2 else -3) for i in range(60)]
+    long_ = cpr_camarilla_fib(bars(base + [24070]), {"prev_day": prev})
+    assert long_[-1] == 1
+    short = cpr_camarilla_fib(bars(base + [23930]), {"prev_day": prev})
+    assert short[-1] == -1
+    inside = cpr_camarilla_fib(bars(base + [23999]), {"prev_day": prev})  # between the levels
+    assert inside[-1] == 0
+    golden = cpr_camarilla_fib(bars(base + [24001]), {"prev_day": prev})  # above TC, in Fib zone, EMA9>EMA21
+    assert golden[-1] == 1
+    no_prev = cpr_camarilla_fib(bars(base + [24070]), {"prev_day": {}})
+    assert no_prev[-1] == 0
+
+
+def test_registry_has_three_strategies():
+    assert set(STRATEGIES) == {"macd", "bollinger", "cpr"}
+
+
+# ---------------------------------------------------------------- runner
+class FakeSource:
+    def __init__(self, five_min, daily):
+        self.five_min, self.daily, self.calls = five_min, daily, []
+
+    def fetch(self, token, start, end, interval):
+        self.calls.append((token, interval))
+        return list(self.daily if interval == "day" else self.five_min)
+
+
+def runner_setup(tmp_path, closes, now, indicators=None, **kw):
+    h = Harness(tmp_path, **kw)
+    h.clock.set(now)
+    h.db.set_setting("indicators", indicators or [
+        {"name": "macd", "internal": "macd", "enabled": True, "sides": ["C", "P"]}])
+    # candles end with the one that closed at floor(now); include one still-forming candle
+    last_start = floor_5m(now) - timedelta(minutes=5)
+    first = last_start - timedelta(minutes=5 * (len(closes) - 1))
+    five = bars(closes, start=first) + [Candle(floor_5m(now), 1, 1, 1, 1)]
+    daily = [Candle(DAY - timedelta(days=1), 24000, 24100, 23900, 24000)]
+    src = FakeSource(five, daily)
+    r = SignalRunner(h.db, h.clock, src, wake=h.engine.wake, retry_seconds=0)
+    return h, r, src
+
+
+RISING = [24000.0] * 40 + [24040.0]  # MACD state flips to +1 on the last closed candle
+NOW = DAY.replace(hour=10, minute=0, second=6)
+
+
+def test_runner_queues_internal_alert_once(tmp_path, run):
+    async def go():
+        h, r, _ = runner_setup(tmp_path, RISING, NOW)
+        ids = await r.run_once()
+        assert len(ids) == 1
+        ev = h.db.one("SELECT * FROM events WHERE id=?", (ids[0],))
+        assert (ev["source"], ev["indicator"], ev["side"], ev["status"]) == ("internal", "macd", "C", "QUEUED")
+        assert ev["signal_time_raw"] == "10:00" and ev["stocks"] == "NIFTY"
+        assert await r.run_once() == []  # same candle again: no duplicate
+        assert r.status()["last_candle"].endswith("09:55") and r.status()["last_error"] is None
+    run(go())
+
+
+def test_runner_alert_flows_into_paper_position(tmp_path, run):
+    async def go():
+        h, r, _ = runner_setup(tmp_path, RISING, NOW)
+        await r.run_once()
+        await h.spot()
+        await h.engine.process_queue()
+        await h.engine.idle()
+        p = h.pos()
+        assert p and p["indicator"] == "macd" and p["source"] == "internal" and p["option_type"] == "CE"
+    run(go())
+
+
+def test_runner_skips_disabled_side_and_stale_candles(tmp_path, run):
+    async def go():
+        h, r, _ = runner_setup(tmp_path, RISING, NOW, indicators=[
+            {"name": "macd", "internal": "macd", "enabled": False, "sides": ["C", "P"]}])
+        assert await r.run_once() == []
+        h.db.set_setting("indicators", [{"name": "macd", "internal": "macd", "enabled": True, "sides": ["P"]}])
+        assert await r.run_once() == []  # CE signal but only PE assigned
+        h.db.set_setting("indicators", [{"name": "macd", "internal": "macd", "enabled": True, "sides": ["C"]}])
+        r.source.five_min = r.source.five_min[:-1]  # Kite has not published newer candles
+        h.clock.advance(300)  # 10:05:06: the 10:00 candle is expected but missing
+        assert await r.run_once() == []
+        assert "not available" in r.status()["last_error"]
+    run(go())
+
+
+def test_runner_needs_enough_candles(tmp_path, run):
+    async def go():
+        h, r, _ = runner_setup(tmp_path, RISING[-20:], NOW)
+        assert await r.run_once() == []
+        assert "needs" in r.status()["last_error"]
+    run(go())
+
+
+def test_runner_idle_outside_session_and_weekends(tmp_path, run):
+    async def go():
+        h, r, src = runner_setup(tmp_path, RISING, DAY.replace(hour=9, minute=16))
+        assert await r.run_once() == [] and src.calls == []  # first candle not closed yet
+        h.clock.set(datetime(2026, 12, 19, 11, 0, 6, tzinfo=IST))  # Saturday
+        assert await r.run_once() == [] and src.calls == []
+    run(go())
+
+
+def test_runner_uses_previous_day_for_cpr(tmp_path, run):
+    async def go():
+        base = [24000 + (3 if i % 2 else -3) for i in range(60)]
+        h, r, _ = runner_setup(tmp_path, base + [24070], NOW, indicators=[
+            {"name": "cpr", "internal": "cpr", "enabled": True, "sides": ["C", "P"]}])
+        ids = await r.run_once()
+        assert len(ids) == 1
+        assert h.db.one("SELECT side FROM events WHERE id=?", (ids[0],))["side"] == "C"
+    run(go())
+
+
+def test_runner_without_source_is_off(tmp_path, run):
+    async def go():
+        h = Harness(tmp_path)
+        r = SignalRunner(h.db, FakeClock(NOW), None)
+        assert await r.run_once() == [] and r.status()["enabled"] is False
+    run(go())

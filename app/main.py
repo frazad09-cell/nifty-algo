@@ -27,6 +27,8 @@ from .engine import D, Engine
 from .instruments import DemoInstrumentSource, InstrumentResolver, KiteInstrumentSource
 from .kite_session import KiteSession
 from .market_data import KiteFeed, MarketFeed, ReplayFeed
+from .signals.runner import KiteCandleSource, SignalRunner
+from .signals.strategies import STRATEGIES
 from .webhooks import (
     MAX_BODY,
     PayloadError,
@@ -67,7 +69,7 @@ class Broadcaster:
 
 class AppState:
     def __init__(self, settings: Settings, clock: Clock, feed: MarketFeed | None = None,
-                 broker=None, instrument_source=None, kite_factory=None) -> None:
+                 broker=None, instrument_source=None, kite_factory=None, candle_source=None) -> None:
         self.settings = settings
         self.clock = clock
         self.db = Database(settings.database_path)
@@ -93,6 +95,10 @@ class AppState:
         self.resolver = InstrumentResolver(instrument_source)
         self.engine = Engine(self.db, settings, clock, feed, self.resolver, broker,
                              notify=self.broadcaster.notify)
+        if candle_source is None and settings.market_data == "kite":
+            candle_source = KiteCandleSource(_LazyKite(self.kite))
+        self.signals = SignalRunner(self.db, clock, candle_source, wake=self.engine.wake,
+                                    notify=self.broadcaster.notify)
 
     def _init_settings(self) -> None:
         s = self.settings
@@ -104,6 +110,23 @@ class AppState:
                 "tradingview": s.tradingview_enabled, "sides": ["C", "P"], "chartink_scan_name": "",
                 "chartink_symbol": "NIFTY",
             }])
+        # internal strategies (computed from Kite candles); added once, then managed in Settings
+        inds = self.db.get_setting("indicators", [])
+        names = {i["name"] for i in inds}
+        seeded = set(self.db.get_setting("internal_seeded", []))
+        added = False
+        for key in STRATEGIES:
+            if key in seeded:
+                continue  # offered once; if the owner removed it, keep it removed
+            seeded.add(key)
+            if key not in names:
+                inds.append({"name": key, "internal": key, "enabled": not s.is_live, "chartink": False,
+                             "tradingview": False, "sides": ["C", "P"], "chartink_scan_name": "",
+                             "chartink_symbol": ""})
+                added = True
+        if added:
+            self.db.set_setting("indicators", inds)
+        self.db.set_setting("internal_seeded", sorted(seeded))
         if self.db.get_setting("tradingview_enabled") is None:
             self.db.set_setting("tradingview_enabled", s.tradingview_enabled)
 
@@ -125,6 +148,8 @@ class AppState:
         secret = self.route_secret()
         out = []
         for ind in self.indicators():
+            if ind.get("internal"):
+                continue
             base = f"https://{host}/webhooks"
             out.append({
                 "indicator": ind["name"],
@@ -232,6 +257,7 @@ class AppState:
             "positions": rows,
             "events": events,
             "strategies": self.strategy_stats(),
+            "signals": self.signals.status(),
             "stats_since": self.db.get_setting("stats_since"),
         }
 
@@ -247,24 +273,27 @@ class _LazyKite:
 
 
 def create_app(settings: Settings | None = None, clock: Clock | None = None, feed: MarketFeed | None = None,
-               broker=None, instrument_source=None, kite_factory=None, start_engine: bool = True) -> FastAPI:
+               broker=None, instrument_source=None, kite_factory=None, start_engine: bool = True,
+               candle_source=None) -> FastAPI:
     settings = settings or load_settings()
     clock = clock or Clock()
     install_log_redaction()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        st = AppState(settings, clock, feed, broker, instrument_source, kite_factory)
+        st = AppState(settings, clock, feed, broker, instrument_source, kite_factory, candle_source)
         app.state.s = st
         bg = asyncio.create_task(st.broadcaster.run(st.snapshot))
         if start_engine:
             await st.engine.start()
+            await st.signals.start()
         log.warning("started in %s mode (market data: %s)", settings.trading_mode.upper(), settings.market_data)
         try:
             yield
         finally:
             bg.cancel()
             if start_engine:
+                await st.signals.stop()
                 await st.engine.stop()
             st.db.close()
 
@@ -432,6 +461,7 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
             "elastic_ip": settings.configured_elastic_ip, "ip_check": st.db.get_setting("ip_check"),
             "host": settings.public_hostname, "msg": request.query_params.get("msg"),
             "stats_since": st.db.get_setting("stats_since") or "",
+            "strategy_titles": {k: v.title for k, v in STRATEGIES.items()},
         })
 
     @app.get("/api/state")
@@ -551,6 +581,11 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
                 "chartink_scan_name": str(form.get(f"ind_scan_{i}", "")).strip(),
                 "chartink_symbol": str(form.get(f"ind_symbol_{i}", "NIFTY")).strip().upper(),
             })
+            internal = str(form.get(f"ind_internal_{i}", "")).strip()
+            if internal:
+                if internal not in STRATEGIES:
+                    return back(f"Not saved: unknown internal strategy {internal!r}")
+                indicators[-1]["internal"] = internal
         if len({i["name"] for i in indicators}) != len(indicators):
             return back("Not saved: duplicate indicator names")
         st.db.set_setting("indicators", indicators)

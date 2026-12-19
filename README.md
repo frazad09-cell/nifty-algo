@@ -57,6 +57,19 @@ can run several Chartink scanners side by side and compare them in the dashboard
 Global caps `MAX_OPEN_TOTAL` and `MAX_DAILY_LOSS_TOTAL` apply across strategies; in live mode they default to 1 open
 position and MAX_DAILY_LOSS, and one contract is never held twice.
 
+**Internal strategies (no Chartink or TradingView needed).** With `MARKET_DATA=kite`, the app fetches completed
+NIFTY 50 5-minute candles from the Kite historical API a few seconds after every candle closes and evaluates:
+
+| Strategy | CE (+1) | PE (−1) |
+|---|---|---|
+| `macd` | MACD(12,26,9) histogram > 0 and rising | histogram < 0 and falling |
+| `bollinger` | squeeze on the previous candle (BB(20,2) width < its 60-bar 25th percentile), then close > upper band | same squeeze, close < lower band |
+| `cpr` | close > CPR top and (close > Camarilla H3, or close in the 60-bar Fib 38.2–61.8% zone with EMA9 > EMA21) | close < CPR bottom and (close < Camarilla L3, or close < Fib 61.8% with EMA9 < EMA21) |
+
+CPR and Camarilla use the previous trading day's high/low/close. An alert is queued only when a strategy's state
+changes on the latest completed candle, then follows the same pipeline as webhook alerts. Strategies appear as
+indicators in Settings (enable/disable, CE/PE). New ones are added in `app/signals/strategies.py` (`STRATEGIES`).
+
 Every position change is one guarded SQL update. After a restart, open positions resume with their saved peak and stop, and a position can never close twice.
 
 ## Run the local demo (no credentials)
@@ -64,7 +77,7 @@ Every position change is one guarded SQL update. After a restart, open positions
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
-pytest                          # 92 tests
+pytest                          # 109 tests
 python scripts/replay_demo.py   # deterministic: webhook -> ATP entry -> every milestone -> target; PE -> stop-loss
 ```
 

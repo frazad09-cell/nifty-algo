@@ -48,6 +48,18 @@
     const block = s.summary.entry_block;
     $("chip-block").textContent = block ? "Entries blocked: " + block : "Entries allowed";
     $("chip-block").className = "chip " + (block ? "warn" : "ok");
+    const sg = s.signals || {};
+    if (!sg.enabled) {
+      $("chip-signals").textContent = "Signal engine: off (needs Kite market data)";
+      $("chip-signals").className = "chip";
+    } else if (sg.last_error) {
+      $("chip-signals").textContent = "Signal engine: " + sg.last_error;
+      $("chip-signals").className = "chip warn";
+    } else {
+      $("chip-signals").textContent = "Signal engine: " + ((sg.strategies || []).join(", ") || "no strategy enabled") +
+        (sg.last_candle ? " · last candle " + sg.last_candle : "") + (sg.last_signal ? " · signals " + sg.last_signal : "");
+      $("chip-signals").className = "chip ok";
+    }
     $("realized").textContent = money(s.summary.realized_today);
     $("realized").className = pnlClass(s.summary.realized_today);
     $("unrealized").textContent = money(s.summary.unrealized);

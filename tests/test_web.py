@@ -272,3 +272,23 @@ def test_existing_indicator_without_symbol_setting_defaults_to_nifty(client):
     client.st.db.set_setting("indicators", inds)
     body = sample("chartink_ce.json") | {"stocks": "BANKNIFTY"}
     assert client.post(CK + "?side=C", json=body).json()["reason"] == "SYMBOL_NOT_IN_ALERT"
+
+
+def test_internal_strategies_seeded_once_and_preserved_on_save(client):
+    inds = {i["name"]: i for i in client.st.indicators()}
+    assert inds["macd"]["internal"] == "macd" and inds["bollinger"]["internal"] == "bollinger"
+    assert inds["cpr"]["enabled"] is True and inds["cpr"]["chartink"] is False
+    assert all(u["indicator"] not in ("macd", "bollinger", "cpr") for u in client.st.webhook_urls())
+    csrf = login(client)
+    form = {"csrf": csrf, "lots": "1", "ind_name": ["nifty_signal", "macd", ""],
+            "ind_enabled_0": "1", "ind_chartink_0": "1", "ind_side_C_0": "1", "ind_side_P_0": "1",
+            "ind_enabled_1": "1", "ind_side_C_1": "1", "ind_side_P_1": "1", "ind_internal_1": "macd"}
+    assert client.post("/admin/settings", data=form, follow_redirects=False).status_code == 303
+    saved = {i["name"]: i for i in client.st.indicators()}
+    assert saved["macd"]["internal"] == "macd" and "cpr" not in saved
+    client.st._init_settings()  # a restart must not bring removed strategies back
+    assert "cpr" not in {i["name"] for i in client.st.indicators()}
+    page = client.get("/settings").text
+    assert "Internal strategy:" in page and "MACD histogram momentum" in page
+    state = client.get("/api/state").json()
+    assert state["signals"]["enabled"] is False

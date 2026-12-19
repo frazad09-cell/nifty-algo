@@ -32,6 +32,11 @@
     {% set i = loop.index0 %}
     <div class="card">
       <label>Name <input name="ind_name" value="{{ ind.name }}" pattern="[A-Za-z0-9_\-]+" required></label>
+      {% if ind.internal %}
+        <input type="hidden" name="ind_internal_{{ i }}" value="{{ ind.internal }}">
+        <p class="small"><b>Internal strategy:</b> {{ strategy_titles.get(ind.internal, ind.internal) }}.
+          Signals come from Kite candles inside the app; no webhook needed.</p>
+      {% endif %}
       <label><input type="checkbox" name="ind_enabled_{{ i }}" value="1" {{ 'checked' if ind.enabled }}> Enabled</label>
       <label><input type="checkbox" name="ind_chartink_{{ i }}" value="1" {{ 'checked' if ind.chartink }}> Chartink</label>
       <label><input type="checkbox" name="ind_tradingview_{{ i }}" value="1" {{ 'checked' if ind.tradingview }}> TradingView</label>
