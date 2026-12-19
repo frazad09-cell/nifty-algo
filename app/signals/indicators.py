@@ -118,3 +118,66 @@ def cpr_camarilla(prev_high: float, prev_low: float, prev_close: float) -> dict:
         "cam_h3": prev_close + rng * (1.1 / 4.0),
         "cam_l3": prev_close - rng * (1.1 / 4.0),
     }
+
+
+def rsi(close: Sequence[float], period: int = 14) -> Series:
+    """Wilder-style RSI (exponential smoothing with alpha = 1/period), as in the notebook."""
+    alpha = 1.0 / period
+    out: Series = [None]
+    avg_gain = avg_loss = None
+    for i in range(1, len(close)):
+        d = close[i] - close[i - 1]
+        g, lo = max(d, 0.0), max(-d, 0.0)
+        if avg_gain is None:
+            avg_gain, avg_loss = g, lo
+        else:
+            avg_gain = alpha * g + (1 - alpha) * avg_gain
+            avg_loss = alpha * lo + (1 - alpha) * avg_loss
+        if avg_loss == 0:
+            out.append(100.0 if avg_gain > 0 else 50.0)
+        else:
+            out.append(100.0 - 100.0 / (1.0 + avg_gain / avg_loss))
+    return out
+
+
+def atr(high: Sequence[float], low: Sequence[float], close: Sequence[float], period: int = 14) -> Series:
+    trs = []
+    for i in range(len(close)):
+        if i == 0:
+            trs.append(high[i] - low[i])
+        else:
+            trs.append(max(high[i] - low[i], abs(high[i] - close[i - 1]), abs(low[i] - close[i - 1])))
+    alpha = 1.0 / period
+    out: Series = []
+    prev = None
+    for tr in trs:
+        prev = tr if prev is None else alpha * tr + (1 - alpha) * prev
+        out.append(prev)
+    return out
+
+
+def supertrend(high: Sequence[float], low: Sequence[float], close: Sequence[float],
+               period: int = 10, mult: float = 3.0) -> tuple[Series, list[int]]:
+    """Standard Supertrend. Returns (line, direction) with direction +1 (up) / -1 (down)."""
+    a = atr(high, low, close, period)
+    n = len(close)
+    line: Series = [None] * n
+    direction = [1] * n
+    fub = flb = None
+    for i in range(n):
+        hl2 = (high[i] + low[i]) / 2.0
+        bub, blb = hl2 + mult * a[i], hl2 - mult * a[i]
+        if i == 0:
+            fub, flb = bub, blb
+            direction[i] = 1 if close[i] >= hl2 else -1
+        else:
+            fub = bub if (bub < fub or close[i - 1] > fub) else fub
+            flb = blb if (blb > flb or close[i - 1] < flb) else flb
+            d = direction[i - 1]
+            if d == 1 and close[i] < flb:
+                d = -1
+            elif d == -1 and close[i] > fub:
+                d = 1
+            direction[i] = d
+        line[i] = flb if direction[i] == 1 else fub
+    return line, direction

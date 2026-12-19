@@ -1,0 +1,196 @@
+"""Backtest of the internal strategies on historical NIFTY 5-minute candles from Kite.
+
+Kite keeps index history but not the prices of expired option contracts, so option premiums are MODELLED:
+an ATM option is assumed to start at `premium` and move by `delta` x the index move (no theta, gamma or IV
+change). The trade rules are the live ones from app.strategy: 3% initial stop on premium, Rs 500/1000/1500
+trailing floors, Rs 2,000 target, entries only in the entry window, square-off, per-strategy daily limits.
+
+Signals use the close of a completed candle; the entry is the next candle's open. Inside each later candle
+the adverse extreme is checked before the favourable one (pessimistic), and a gap through the stop or target
+at a candle's open exits at that open. P&L is shown gross and net of an estimated fixed cost per round trip (default Rs 60)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+
+from . import strategy as rules
+from .clock import IST
+from .signals.strategies import STRATEGIES, Candle, DayHLC
+
+FIVE = timedelta(minutes=5)
+
+
+@dataclass
+class Params:
+    premium: Decimal = Decimal("120")
+    delta: Decimal = Decimal("0.5")
+    lot_size: int = 65
+    lots: int = 1
+    tick: Decimal = Decimal("0.05")
+    initial_stop_pct: Decimal = Decimal("3")
+    entry_start: time = time(9, 20)
+    entry_end: time = time(15, 0)
+    square_off: time = time(15, 15)
+    max_trades_per_day: int = 5
+    max_daily_loss: Decimal = Decimal("3000")
+    cost_per_trade: Decimal = Decimal("60")  # estimated round-trip brokerage, STT, exchange and GST
+
+    @property
+    def qty(self) -> int:
+        return self.lot_size * self.lots
+
+
+def prev_day_map(daily: list[Candle], dates: set[date]) -> dict[date, DayHLC]:
+    days = sorted(daily, key=lambda c: c.start)
+    out: dict[date, DayHLC] = {}
+    for d in dates:
+        before = [x for x in days if x.start.astimezone(IST).date() < d]
+        if before:
+            out[d] = DayHLC(before[-1].high, before[-1].low, before[-1].close)
+    return out
+
+
+def _round(p: Decimal, tick: Decimal) -> Decimal:
+    return (p / tick).quantize(Decimal("1")) * tick
+
+
+def simulate_strategy(key: str, candles: list[Candle], ctx: dict, p: Params) -> list[dict]:
+    sd = STRATEGIES[key]
+    states = sd.fn(candles, ctx)
+    trades: list[dict] = []
+    pos: dict | None = None
+    day_trades: dict[date, int] = {}
+    day_pnl: dict[date, Decimal] = {}
+    qty = p.qty
+    target_px_offset = rules.FINAL_TARGET / qty
+
+    for i, c in enumerate(candles):
+        start = c.start.astimezone(IST)
+        d = start.date()
+        close_t = (start + FIVE).time()
+
+        if pos is not None:
+            direction = pos["dir"]
+            adverse, favourable = (c.low, c.high) if direction > 0 else (c.high, c.low)
+            points = [("adverse", adverse), ("favourable", favourable), ("close", c.close)]
+            if pos["entry_i"] != i:
+                points.insert(0, ("open", c.open))
+            for kind, idx_px in points:
+                move = Decimal(str(idx_px)) - pos["entry_idx"]
+                prem = _round(pos["entry_prem"] + direction * p.delta * move, p.tick)
+                prem = max(prem, p.tick)
+                ev = rules.evaluate(pos["state"], pos["entry_prem"], qty, prem, p.tick)
+                pos["state"] = ev.state
+                if ev.exit_reason:
+                    if kind == "open":
+                        exit_prem = prem
+                    elif ev.exit_reason == rules.EXIT_TARGET:
+                        exit_prem = rules.round_up_tick(pos["entry_prem"] + target_px_offset, p.tick)
+                    else:
+                        exit_prem = ev.state.stop_price
+                    _close(trades, pos, key, start, exit_prem, ev.exit_reason, qty, day_pnl)
+                    pos = None
+                    break
+            if pos is not None and close_t >= p.square_off:
+                move = Decimal(str(c.close)) - pos["entry_idx"]
+                prem = max(_round(pos["entry_prem"] + direction * p.delta * move, p.tick), p.tick)
+                _close(trades, pos, key, start + FIVE, prem, "SQUARE_OFF", qty, day_pnl)
+                pos = None
+
+        if pos is None and i + 1 < len(candles) and i > 0:
+            nxt = candles[i + 1]
+            if nxt.start.astimezone(IST).date() != d:
+                continue
+            sig = states[i] if states[i] != 0 and states[i] != states[i - 1] else 0
+            if not sig:
+                continue
+            if not (p.entry_start <= close_t < p.entry_end):
+                continue
+            if day_trades.get(d, 0) >= p.max_trades_per_day:
+                continue
+            if day_pnl.get(d, Decimal(0)) <= -p.max_daily_loss:
+                continue
+            day_trades[d] = day_trades.get(d, 0) + 1
+            pos = {
+                "dir": sig, "entry_i": i + 1, "entry_idx": Decimal(str(nxt.open)), "entry_prem": p.premium,
+                "entry_time": nxt.start.astimezone(IST),
+                "state": rules.initial_state(p.premium, p.tick, p.initial_stop_pct),
+            }
+    return trades
+
+
+def _close(trades, pos, key, at: datetime, exit_prem: Decimal, reason: str, qty: int, day_pnl) -> None:
+    pnl = (exit_prem - pos["entry_prem"]) * qty
+    d = pos["entry_time"].date()
+    day_pnl[d] = day_pnl.get(d, Decimal(0)) + pnl
+    trades.append({
+        "strategy": key, "side": "CE" if pos["dir"] > 0 else "PE",
+        "entry_time": pos["entry_time"].strftime("%Y-%m-%d %H:%M"), "exit_time": at.strftime("%Y-%m-%d %H:%M"),
+        "entry_index": float(pos["entry_idx"]), "entry_premium": str(pos["entry_prem"]),
+        "exit_premium": str(exit_prem), "reason": reason, "pnl": str(pnl),
+    })
+
+
+def summarize(key: str, trades: list[dict], cost_per_trade: Decimal = Decimal("0")) -> dict:
+    pnls = [Decimal(t["pnl"]) for t in trades]
+    wins = sum(1 for x in pnls if x > 0)
+    cum = peak = Decimal(0)
+    max_dd = Decimal(0)
+    for x in pnls:
+        cum += x
+        peak = max(peak, cum)
+        max_dd = max(max_dd, peak - cum)
+    days = {t["entry_time"][:10] for t in trades}
+    return {
+        "strategy": key, "title": STRATEGIES[key].title, "trades": len(trades), "wins": wins,
+        "losses": sum(1 for x in pnls if x < 0),
+        "win_rate": f"{wins * 100 / len(trades):.0f}%" if trades else "",
+        "targets": sum(1 for t in trades if t["reason"] == rules.EXIT_TARGET),
+        "stops": sum(1 for t in trades if t["reason"].startswith(("STOP_LOSS", "TRAIL_STOP"))),
+        "square_offs": sum(1 for t in trades if t["reason"] == "SQUARE_OFF"),
+        "total_pnl": str(sum(pnls, Decimal(0))),
+        "avg_pnl": str((sum(pnls, Decimal(0)) / len(pnls)).quantize(Decimal("0.01"))) if pnls else None,
+        "best": str(max(pnls)) if pnls else None, "worst": str(min(pnls)) if pnls else None,
+        "max_drawdown": str(max_dd), "trading_days": len(days),
+        "costs": str(cost_per_trade * len(trades)),
+        "net_pnl": str(sum(pnls, Decimal(0)) - cost_per_trade * len(trades)),
+    }
+
+
+def run(candles: list[Candle], daily: list[Candle], keys: list[str], p: Params) -> dict:
+    candles = sorted(candles, key=lambda c: c.start)
+    dates = {c.start.astimezone(IST).date() for c in candles}
+    ctx = {"prev_day": prev_day_map(daily, dates)}
+    summary, all_trades = [], []
+    for key in keys:
+        trades = simulate_strategy(key, candles, ctx, p)
+        summary.append(summarize(key, trades, p.cost_per_trade))
+        all_trades.extend(trades)
+    all_trades.sort(key=lambda t: t["entry_time"])
+    first = candles[0].start.astimezone(IST).strftime("%d-%b-%Y") if candles else ""
+    last = candles[-1].start.astimezone(IST).strftime("%d-%b-%Y") if candles else ""
+    return {"summary": summary, "trades": all_trades, "from": first, "to": last, "candles": len(candles),
+            "sessions": len(dates)}
+
+
+def fetch_history(source, now: datetime, days: int) -> tuple[list[Candle], list[Candle]]:
+    """Fetch 5-minute candles in chunks of at most 90 days (Kite allows 100 per request) plus daily candles."""
+    from .instruments import NIFTY_SPOT_TOKEN
+
+    end = now
+    start = now - timedelta(days=days)
+    candles: list[Candle] = []
+    cur = start
+    while cur < end:
+        chunk_end = min(cur + timedelta(days=90), end)
+        candles.extend(source.fetch(NIFTY_SPOT_TOKEN, cur, chunk_end, "5minute"))
+        cur = chunk_end
+    seen, uniq = set(), []
+    for c in sorted(candles, key=lambda c: c.start):
+        if c.start not in seen and c.start + FIVE <= now:
+            seen.add(c.start)
+            uniq.append(c)
+    daily = source.fetch(NIFTY_SPOT_TOKEN, start - timedelta(days=20), end, "day")
+    return uniq, daily

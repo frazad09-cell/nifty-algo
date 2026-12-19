@@ -99,6 +99,7 @@ class AppState:
             candle_source = KiteCandleSource(_LazyKite(self.kite))
         self.signals = SignalRunner(self.db, clock, candle_source, wake=self.engine.wake,
                                     notify=self.broadcaster.notify)
+        self.backtest_job: dict = {"running": False, "started": None, "error": None}
 
     def _init_settings(self) -> None:
         s = self.settings
@@ -610,6 +611,94 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
                       "error": str(exc), "at": ist_str(to_iso(st.clock.now()))}
         st.db.set_setting("ip_check", result)
         return back("IP checked")
+
+    # ------------------------------------------------------------ backtest
+    @app.get("/backtest", response_class=HTMLResponse)
+    async def backtest_page(request: Request):
+        sess = session_of(request)
+        if sess is None:
+            return RedirectResponse("/login", status_code=303)
+        st = S(request)
+        return templates.TemplateResponse(request, "backtest.html", {
+            "csrf": sess["csrf"], "mode": settings.trading_mode, "job": st.backtest_job,
+            "result": st.db.get_setting("backtest_last"), "strategies": STRATEGIES,
+            "available": st.signals.source is not None, "msg": request.query_params.get("msg"),
+        })
+
+    @app.get("/backtest.csv")
+    async def backtest_csv(request: Request):
+        if session_of(request) is None:
+            return RedirectResponse("/login", status_code=303)
+        import csv
+        import io
+
+        result = S(request).db.get_setting("backtest_last") or {"trades": []}
+        buf = io.StringIO()
+        cols = ["strategy", "side", "entry_time", "exit_time", "entry_index", "entry_premium", "exit_premium",
+                "reason", "pnl"]
+        w = csv.DictWriter(buf, fieldnames=cols)
+        w.writeheader()
+        for t in result.get("trades", []):
+            w.writerow({k: t.get(k) for k in cols})
+        return Response(buf.getvalue(), media_type="text/csv",
+                        headers={"Content-Disposition": "attachment; filename=backtest_trades.csv"})
+
+    @app.post("/admin/backtest")
+    async def start_backtest(request: Request):
+        if not await require_csrf(request):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        from . import backtest as bt
+
+        st = S(request)
+        if st.signals.source is None:
+            return RedirectResponse("/backtest?msg=Backtest needs MARKET_DATA=kite and a Kite login", status_code=303)
+        if st.backtest_job["running"]:
+            return RedirectResponse("/backtest?msg=A backtest is already running", status_code=303)
+        form = await request.form()
+        try:
+            days = int(form.get("days", "60"))
+            if days not in (30, 60, 90, 180):
+                raise ValueError("days must be 30, 60, 90 or 180")
+            premium = Decimal(str(form.get("premium", "120")))
+            delta = Decimal(str(form.get("delta", "0.5")))
+            cost = Decimal(str(form.get("cost", "60")))
+            if not (Decimal("0") <= cost <= Decimal("1000")):
+                raise ValueError("cost per trade must be 0-1000")
+            if not (Decimal("10") <= premium <= Decimal("1000")) or not (Decimal("0.1") <= delta <= Decimal("1")):
+                raise ValueError("premium must be 10-1000 and delta 0.1-1")
+            keys = [k for k in form.getlist("strategy") if k in STRATEGIES]
+            if not keys:
+                raise ValueError("choose at least one strategy")
+        except Exception as exc:  # noqa: BLE001
+            return RedirectResponse(f"/backtest?msg=Not started: {exc}", status_code=303)
+        lot = next((i.lot_size for i in st.resolver._instruments), 65) if st.resolver._instruments else 65
+        params = bt.Params(
+            premium=premium, delta=delta, lot_size=lot, lots=int(st.db.get_setting("lots", settings.lots)),
+            initial_stop_pct=settings.initial_stop_pct, entry_start=settings.entry_start,
+            entry_end=settings.entry_end, square_off=settings.square_off,
+            max_trades_per_day=settings.max_trades_per_day, max_daily_loss=settings.max_daily_loss,
+            cost_per_trade=cost,
+        )
+        st.backtest_job.update({"running": True, "started": ist_str(to_iso(st.clock.now())), "error": None})
+
+        async def job():
+            try:
+                candles, daily = await asyncio.to_thread(bt.fetch_history, st.signals.source, st.clock.now(), days)
+                if not candles:
+                    raise RuntimeError("Kite returned no candles (is Kite logged in today?)")
+                result = await asyncio.to_thread(bt.run, candles, daily, keys, params)
+                result.update({"days": days, "premium": str(premium), "delta": str(delta), "cost": str(cost),
+                               "lot_size": lot,
+                               "lots": params.lots, "ran_at": ist_str(to_iso(st.clock.now()))})
+                st.db.set_setting("backtest_last", result)
+            except Exception as exc:  # noqa: BLE001
+                log.exception("backtest failed")
+                st.backtest_job["error"] = str(exc)
+            finally:
+                st.backtest_job["running"] = False
+
+        st.backtest_task = asyncio.create_task(job())
+        return RedirectResponse("/backtest?msg=Backtest started", status_code=303)
 
     # ------------------------------------------------------------ Kite daily login
     @app.get("/kite/login")

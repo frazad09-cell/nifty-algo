@@ -70,6 +70,15 @@ CPR and Camarilla use the previous trading day's high/low/close. An alert is que
 changes on the latest completed candle, then follows the same pipeline as webhook alerts. Strategies appear as
 indicators in Settings (enable/disable, CE/PE). New ones are added in `app/signals/strategies.py` (`STRATEGIES`).
 
+**Internal twins of the Chartink scanners:** `go1_int` (EMA9/21 cross + RSI 55/45 + candle colour), `st_int`
+(Supertrend(10,3) flip) and `orb_int` (close crossing the first 15-minute high/low after 09:30). Run them next to the
+Chartink versions for a while; if they match, the Chartink alerts can be switched off.
+
+**Backtest** (dashboard → Backtest): fetches 30–180 days of NIFTY 5-minute candles from Kite and replays the internal
+strategies with the live entry/stop/trailing/target rules. Expired option prices are not available from Kite, so the
+premium is modelled (ATM premium × delta × index move, no theta/IV), with an estimated charge per trade. Use it to
+compare strategies, not to predict rupees. All trades can be downloaded as CSV.
+
 Every position change is one guarded SQL update. After a restart, open positions resume with their saved peak and stop, and a position can never close twice.
 
 ## Run the local demo (no credentials)
@@ -77,7 +86,7 @@ Every position change is one guarded SQL update. After a restart, open positions
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
-pytest                          # 109 tests
+pytest                          # 123 tests
 python scripts/replay_demo.py   # deterministic: webhook -> ATP entry -> every milestone -> target; PE -> stop-loss
 ```
 

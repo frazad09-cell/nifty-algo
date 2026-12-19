@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Backtest{% endblock %}
+{% block content %}
+{% if job.running %}<meta http-equiv="refresh" content="5">{% endif %}
+{% if msg %}<p class="msg">{{ msg }}</p>{% endif %}
+
+<section class="card">
+  <h2>Backtest internal strategies</h2>
+  <p class="small">Uses historical NIFTY 50 5-minute candles from Kite. Kite does not keep prices of expired option
+    contracts, so the option premium is <b>modelled</b>: an ATM option starting at the premium below, moving by
+    delta × the NIFTY move (no time decay or volatility change). The trade rules are the live ones: 3% stop on
+    premium, ₹500/₹1,000/₹1,500 trailing floors, ₹2,000 target, entry window, 15:15 square-off and per-strategy daily
+    limits. Entry is the next candle's open; within a candle the adverse move is checked first. Net P&amp;L subtracts
+    the estimated charges per trade. Real option buying also loses to time decay and volatility changes, which this
+    model ignores, so treat results as a <b>comparison between strategies</b>, not expected rupees.</p>
+  {% if not available %}
+    <p class="neg">Needs MARKET_DATA=kite and today's Kite login.</p>
+  {% endif %}
+  {% if job.running %}
+    <p><b>Running…</b> started {{ job.started }}. This page refreshes every 5 seconds.</p>
+  {% else %}
+  <form method="post" action="/admin/backtest">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Period
+      <select name="days">
+        <option value="30">Last 30 days</option>
+        <option value="60" selected>Last 60 days</option>
+        <option value="90">Last 90 days</option>
+        <option value="180">Last 180 days</option>
+      </select></label>
+    <label>Assumed ATM premium at entry (₹) <input type="number" name="premium" value="120" min="10" max="1000" step="1"></label>
+    <label>Assumed option delta <input type="number" name="delta" value="0.5" min="0.1" max="1" step="0.05"></label>
+    <label>Estimated charges per round trip (₹: brokerage + STT + exchange + GST) <input type="number" name="cost" value="60" min="0" max="1000" step="5"></label>
+    <fieldset><legend>Strategies</legend>
+      {% for key, sd in strategies.items() %}
+        <label><input type="checkbox" name="strategy" value="{{ key }}" checked> <b>{{ key }}</b> — {{ sd.title }}</label>
+      {% endfor %}
+    </fieldset>
+    <button type="submit" {{ 'disabled' if not available }}>Run backtest</button>
+  </form>
+  {% endif %}
+  {% if job.error %}<p class="error">Last run failed: {{ job.error }}</p>{% endif %}
+</section>
+
+{% if result %}
+<section class="card">
+  <h2>Results</h2>
+  <p class="small">{{ result.from }} to {{ result.to }} · {{ result.sessions }} sessions · {{ result.candles }} candles ·
+    premium ₹{{ result.premium }} · delta {{ result.delta }} · charges ₹{{ result.cost or 0 }}/trade · quantity {{ result.lot_size * result.lots }} · run {{ result.ran_at }}</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Strategy</th><th>Trades</th><th>Win %</th><th>Wins / losses</th><th>Targets</th><th>Stops</th>
+      <th>Square-offs</th><th>Gross P&amp;L</th><th>Charges</th><th>Net P&amp;L</th><th>Avg P&amp;L</th><th>Best</th><th>Worst</th><th>Max drawdown</th><th>Days traded</th></tr></thead>
+    <tbody>
+    {% for r in result.summary %}
+      <tr>
+        <td title="{{ r.title }}">{{ r.strategy }}</td><td>{{ r.trades }}</td><td>{{ r.win_rate }}</td>
+        <td>{{ r.wins }} / {{ r.losses }}</td><td>{{ r.targets }}</td><td>{{ r.stops }}</td><td>{{ r.square_offs }}</td>
+        <td>₹{{ r.total_pnl }}</td><td>₹{{ r.costs or 0 }}</td>
+        <td class="{{ 'pos' if (r.net_pnl or r.total_pnl)|float >= 0 else 'neg' }}"><b>₹{{ r.net_pnl or r.total_pnl }}</b></td>
+        <td>{{ '₹' ~ r.avg_pnl if r.avg_pnl is not none else '' }}</td>
+        <td>{{ '₹' ~ r.best if r.best is not none else '' }}</td>
+        <td>{{ '₹' ~ r.worst if r.worst is not none else '' }}</td>
+        <td>₹{{ r.max_drawdown }}</td><td>{{ r.trading_days }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p><a href="/backtest.csv">Download all {{ result.trades|length }} trades (CSV)</a></p>
+</section>
+{% endif %}
+{% endblock %}

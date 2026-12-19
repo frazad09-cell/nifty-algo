@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Callable
 
+from ..clock import IST
 from . import indicators as ind
 
 
@@ -101,6 +102,63 @@ def cpr_camarilla_fib(candles: list[Candle], ctx: Context) -> list[int]:
     return out
 
 
+def go1(candles: list[Candle], ctx: Context) -> list[int]:
+    """Internal twin of the GO_1 Chartink scanners (on completed candles):
+    CE: EMA9 crosses above EMA21, RSI(14) > 55, green candle.
+    PE: EMA9 crosses below EMA21, RSI(14) < 45, red candle."""
+    close = [c.close for c in candles]
+    e9, e21, r = ind.ema(close, 9), ind.ema(close, 21), ind.rsi(close, 14)
+    out = [0]
+    for i in range(1, len(candles)):
+        c = candles[i]
+        up = e9[i - 1] <= e21[i - 1] and e9[i] > e21[i]
+        down = e9[i - 1] >= e21[i - 1] and e9[i] < e21[i]
+        if up and r[i] is not None and r[i] > 55 and c.close > c.open:
+            out.append(1)
+        elif down and r[i] is not None and r[i] < 45 and c.close < c.open:
+            out.append(-1)
+        else:
+            out.append(0)
+    return out
+
+
+def supertrend_flip(candles: list[Candle], ctx: Context) -> list[int]:
+    """Internal twin of the Supertrend Chartink scanners: close crosses above/below Supertrend(10,3),
+    i.e. the Supertrend direction flips on this candle."""
+    _, d = ind.supertrend([c.high for c in candles], [c.low for c in candles], [c.close for c in candles])
+    out = [0]
+    for i in range(1, len(d)):
+        out.append(d[i] if d[i] != d[i - 1] else 0)
+    return out
+
+
+def opening_range_breakout(candles: list[Candle], ctx: Context) -> list[int]:
+    """Internal twin of the ORB Chartink scanners: close crosses above today's first 15-minute high
+    (09:15-09:30) -> +1, below its low -> -1. Active from the 09:30 candle onwards."""
+    ranges: dict[date, tuple[float, float]] = {}
+    for c in candles:
+        t = c.start.astimezone(IST)
+        if t.hour == 9 and 15 <= t.minute < 30:
+            hi, lo = ranges.get(t.date(), (float("-inf"), float("inf")))
+            ranges[t.date()] = (max(hi, c.high), min(lo, c.low))
+    out = [0]
+    for i in range(1, len(candles)):
+        c, p = candles[i], candles[i - 1]
+        t = c.start.astimezone(IST)
+        rng = ranges.get(t.date())
+        if rng is None or (t.hour, t.minute) < (9, 30) or p.start.astimezone(IST).date() != t.date():
+            out.append(0)
+            continue
+        hi, lo = rng
+        if p.close <= hi < c.close:
+            out.append(1)
+        elif p.close >= lo > c.close:
+            out.append(-1)
+        else:
+            out.append(0)
+    return out
+
+
 @dataclass(frozen=True)
 class StrategyDef:
     key: str
@@ -113,6 +171,9 @@ STRATEGIES: dict[str, StrategyDef] = {
     "macd": StrategyDef("macd", "MACD histogram momentum (5m)", macd_momentum, 40),
     "bollinger": StrategyDef("bollinger", "Bollinger squeeze breakout (5m)", bollinger_squeeze, 85),
     "cpr": StrategyDef("cpr", "CPR + Camarilla + Fibonacci (5m)", cpr_camarilla_fib, 60),
+    "go1_int": StrategyDef("go1_int", "GO_1: EMA9/21 cross + RSI + candle colour (5m, internal twin)", go1, 40),
+    "st_int": StrategyDef("st_int", "Supertrend(10,3) flip (5m, internal twin)", supertrend_flip, 30),
+    "orb_int": StrategyDef("orb_int", "Opening range breakout, first 15 min (5m, internal twin)", opening_range_breakout, 5),
 }
 
 

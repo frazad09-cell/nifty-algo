@@ -1,0 +1,207 @@
+"""Backtest engine and the internal twins of the Chartink strategies."""
+
+import time
+from datetime import datetime, timedelta
+from decimal import Decimal as D
+
+from fastapi.testclient import TestClient
+
+from app import backtest as bt
+from app.clock import IST, FakeClock
+from app.instruments import DemoInstrumentSource
+from app.main import create_app
+from app.market_data import ManualFeed
+from app.signals import indicators as ind
+from app.signals.strategies import (
+    STRATEGIES,
+    Candle,
+    StrategyDef,
+    go1,
+    opening_range_breakout,
+    supertrend_flip,
+)
+
+from .conftest import START, make_settings
+from .test_web import login
+
+DAY = datetime(2026, 12, 16, 9, 15, tzinfo=IST)
+
+
+def c(i, o, h, lo, cl, day=DAY):
+    return Candle(day + timedelta(minutes=5 * i), o, h, lo, cl)
+
+
+def flat(n, px=24000.0, day=DAY, offset=0):
+    return [c(offset + i, px, px + 1, px - 1, px, day) for i in range(n)]
+
+
+# ---------------------------------------------------------------- indicators / twins
+def test_rsi_and_supertrend_directions():
+    up = [100 + i for i in range(30)]
+    assert ind.rsi(up)[-1] == 100.0
+    down = [130 - i for i in range(30)]
+    assert ind.rsi(down)[-1] < 1
+    hi = [x + 1 for x in up + down]
+    lo = [x - 1 for x in up + down]
+    _, d = ind.supertrend(hi, lo, up + down)
+    assert d[25] == 1 and d[-1] == -1
+
+
+def test_supertrend_flip_signals_once_per_flip():
+    closes = [24000 + 10 * i for i in range(30)] + [24290 - 25 * i for i in range(20)]
+    candles = [c(i, x, x + 5, x - 5, x) for i, x in enumerate(closes)]
+    states = supertrend_flip(candles, {})
+    assert states.count(-1) == 1 and all(s in (0, 1, -1) for s in states)
+
+
+def test_go1_needs_cross_rsi_and_green_candle():
+    closes = [24100 - 3 * i for i in range(30)] + [24010 + 12 * i for i in range(12)]
+    candles = [c(i, x - 2, x + 3, x - 4, x) for i, x in enumerate(closes)]  # green candles
+    s = go1(candles, {})
+    assert 1 in s and -1 not in s
+    red = [c(i, x + 2, x + 4, x - 3, x) for i, x in enumerate(closes)]  # same closes, red candles
+    assert 1 not in go1(red, {})
+
+
+def test_opening_range_breakout_after_0930_only():
+    candles = [c(0, 24000, 24010, 23990, 24005), c(1, 24005, 24008, 23995, 24000),
+               c(2, 24000, 24009, 23992, 24002),  # range 23990-24010
+               c(3, 24002, 24009, 24000, 24005), c(4, 24005, 24020, 24004, 24015),  # 09:35 close above
+               c(5, 24015, 24016, 23980, 23985)]  # 09:40 close below low
+    s = opening_range_breakout(candles, {})
+    assert s == [0, 0, 0, 0, 1, -1]
+
+
+# ---------------------------------------------------------------- simulator
+def with_states(monkeypatch, states):
+    monkeypatch.setitem(STRATEGIES, "t", StrategyDef("t", "test", lambda cs, ctx: list(states), 0))
+
+
+P = bt.Params(premium=D("100"), delta=D("0.5"), lot_size=65)
+
+
+def run_t(monkeypatch, candles, states, p=P):
+    with_states(monkeypatch, states)
+    return bt.simulate_strategy("t", candles, {}, p)
+
+
+def base(extra):
+    # candle 2 (closes 09:30) signals; entry at candle 3 open
+    return flat(3) + extra
+
+
+def test_target_exits_at_threshold(monkeypatch):
+    candles = base([c(3, 24000, 24070, 23998, 24060)])
+    t = run_t(monkeypatch, candles, [0, 0, 1, 1])
+    assert len(t) == 1 and t[0]["reason"] == "TARGET" and t[0]["side"] == "CE"
+    assert D(t[0]["exit_premium"]) == D("130.80") and D(t[0]["pnl"]) == D("2002.00")
+
+
+def test_initial_stop(monkeypatch):
+    t = run_t(monkeypatch, base([c(3, 24000, 24002, 23990, 23995)]), [0, 0, 1, 1])
+    assert t[0]["reason"] == "STOP_LOSS" and D(t[0]["pnl"]) == D("-195.00")
+
+
+def test_trailing_breakeven_and_gap(monkeypatch):
+    candles = base([c(3, 24000, 24020, 23999, 24015), c(4, 24010, 24011, 23999, 24005)])
+    t = run_t(monkeypatch, candles, [0, 0, 1, 1, 1])
+    assert t[0]["reason"] == "TRAIL_STOP_0" and D(t[0]["pnl"]) == D("0")
+    gap = base([c(3, 24000, 24004, 23999, 24003), c(4, 23980, 23985, 23975, 23980)])
+    t = run_t(monkeypatch, gap, [0, 0, 1, 1, 1])
+    assert t[0]["reason"] == "STOP_LOSS" and D(t[0]["exit_premium"]) == D("90.00")
+
+
+def test_put_side_moves_opposite(monkeypatch):
+    t = run_t(monkeypatch, base([c(3, 24000, 24002, 23930, 23940)]), [0, 0, -1, -1])
+    assert t[0]["side"] == "PE" and t[0]["reason"] == "TARGET"
+
+
+def test_square_off_and_entry_window(monkeypatch):
+    day = flat(75)  # 09:15 ... 15:25
+    states = [0] * 75
+    states[70] = 1  # candle closing 15:05: outside the entry window
+    assert run_t(monkeypatch, day, states) == []
+    states = [0] * 75
+    states[66] = 1  # closes 14:50 -> entry 14:50 open of candle 67, held flat until square-off
+    t = run_t(monkeypatch, day, states)
+    assert len(t) == 1 and t[0]["reason"] == "SQUARE_OFF" and t[0]["exit_time"].endswith("15:15")
+
+
+def test_daily_trade_limit(monkeypatch):
+    candles = [c(i, 24000, 24001, 23980, 24000) for i in range(20)]  # every entry candle hits the stop
+    states = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1] + [0] * 10
+    p = bt.Params(premium=D("100"), delta=D("0.5"), lot_size=65, max_trades_per_day=2)
+    t = run_t(monkeypatch, candles, states, p)
+    assert len(t) == 2
+
+
+def test_summary_and_drawdown():
+    trades = [{"strategy": "macd", "pnl": p, "reason": r, "entry_time": "2026-12-16 10:00"}
+              for p, r in (("2000", "TARGET"), ("-300", "STOP_LOSS"), ("-200", "STOP_LOSS"), ("500", "TRAIL_STOP_500"))]
+    s = bt.summarize("macd", trades, D("60"))
+    assert (s["trades"], s["wins"], s["losses"], s["win_rate"]) == (4, 2, 2, "50%")
+    assert (s["targets"], s["stops"]) == (1, 3)
+    assert D(s["total_pnl"]) == D("2000") and D(s["max_drawdown"]) == D("500")
+    assert D(s["costs"]) == D("240") and D(s["net_pnl"]) == D("1760")
+
+
+def test_run_all_internal_strategies_on_synthetic_history():
+    days = [DAY + timedelta(days=k) for k in range(0, 3)]
+    candles = []
+    for k, d in enumerate(days):
+        px = 24000 + 40 * k
+        for i in range(75):
+            x = px + 30 * __import__("math").sin(i / 6)
+            candles.append(Candle(d + timedelta(minutes=5 * i), x, x + 4, x - 4, x + (1 if i % 2 else -1)))
+    daily = [Candle(DAY - timedelta(days=1), 23950, 24050, 23900, 24000)]
+    out = bt.run(candles, daily, list(STRATEGIES), bt.Params())
+    assert out["sessions"] == 3 and len(out["summary"]) == len(STRATEGIES)
+    assert sum(r["trades"] for r in out["summary"]) == len(out["trades"])
+
+
+# ---------------------------------------------------------------- web page
+class FakeSource:
+    def fetch(self, token, start, end, interval):
+        if interval == "day":
+            return [Candle(DAY - timedelta(days=1), 23950, 24050, 23900, 24000)]
+        closes = [24000.0] * 40 + [24000 + 15 * i for i in range(1, 30)]
+        return [Candle(DAY + timedelta(minutes=5 * i), x - 2, x + 3, x - 3, x) for i, x in enumerate(closes)]
+
+
+def test_backtest_page_runs_job_and_exports_csv(tmp_path):
+    app = create_app(make_settings(tmp_path), clock=FakeClock(START), feed=ManualFeed(),
+                     instrument_source=DemoInstrumentSource(START.date()), start_engine=False,
+                     candle_source=FakeSource())
+    with TestClient(app) as client:
+        csrf = login(client)
+        assert "Run backtest" in client.get("/backtest").text
+        r = client.post("/admin/backtest", data={"csrf": csrf, "days": "30", "premium": "120", "delta": "0.5",
+                                                 "strategy": ["macd", "st_int", "go1_int"]}, follow_redirects=False)
+        assert r.status_code == 303
+        st = app.state.s
+        for _ in range(100):
+            if not st.backtest_job["running"]:
+                break
+            time.sleep(0.05)
+        assert st.backtest_job["error"] is None
+        result = st.db.get_setting("backtest_last")
+        assert [s["strategy"] for s in result["summary"]] == ["macd", "st_int", "go1_int"]
+        page = client.get("/backtest").text
+        assert "Results" in page and "st_int" in page
+        csv = client.get("/backtest.csv")
+        assert csv.status_code == 200 and csv.text.startswith("strategy,side,entry_time")
+        bad = client.post("/admin/backtest", data={"csrf": csrf, "days": "7", "strategy": ["macd"]},
+                          follow_redirects=False)
+        from urllib.parse import unquote
+
+        assert "Not started" in unquote(bad.headers["location"])
+
+
+def test_backtest_unavailable_without_kite(tmp_path):
+    app = create_app(make_settings(tmp_path), clock=FakeClock(START), feed=ManualFeed(),
+                     instrument_source=DemoInstrumentSource(START.date()), start_engine=False)
+    with TestClient(app) as client:
+        csrf = login(client)
+        r = client.post("/admin/backtest", data={"csrf": csrf, "days": "30", "strategy": ["macd"]},
+                        follow_redirects=False)
+        assert "needs" in r.headers["location"].lower()

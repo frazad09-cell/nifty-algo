@@ -99,8 +99,8 @@ def test_cpr_camarilla_fib_long_and_short():
     assert no_prev[-1] == 0
 
 
-def test_registry_has_three_strategies():
-    assert set(STRATEGIES) == {"macd", "bollinger", "cpr"}
+def test_registry_has_all_internal_strategies():
+    assert set(STRATEGIES) == {"macd", "bollinger", "cpr", "go1_int", "st_int", "orb_int"}
 
 
 # ---------------------------------------------------------------- runner
