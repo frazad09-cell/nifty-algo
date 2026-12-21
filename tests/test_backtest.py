@@ -226,3 +226,51 @@ def test_wider_initial_stop_survives_small_moves(monkeypatch):
     wide = run_t(monkeypatch, candles, [0, 0, 1, 1, 1],
                  bt.Params(premium=D("100"), delta=D("0.5"), lot_size=65, initial_stop_pct=D("10")))
     assert wide[0]["reason"] == "TARGET"
+
+
+def test_adx_is_high_in_a_trend_and_low_in_chop():
+    trend = [24000 + 10 * i for i in range(80)]
+    a = ind.adx([x + 5 for x in trend], [x - 5 for x in trend], trend)
+    assert a[27] is None and a[-1] > 50
+    chop = [24000 + (10 if i % 2 else -10) for i in range(80)]
+    b = ind.adx([x + 5 for x in chop], [x - 5 for x in chop], chop)
+    assert b[-1] < 20
+
+
+def test_adx_filter_skips_sideways_entries(monkeypatch):
+    chop = [c(i, 24000, 24010, 23990, 24000 + (5 if i % 2 else -5)) for i in range(60)]
+    states = [0] * 59 + [1]
+    states[40] = 1
+    states[41] = 0
+    t = run_t(monkeypatch, chop, states[:60])
+    assert len(t) >= 1
+    p = bt.Params(premium=D("100"), delta=D("0.5"), lot_size=65, adx_min=25)
+    assert run_t(monkeypatch, chop, states[:60], p) == []
+
+
+def test_htf_trend_uses_completed_bars_only():
+    up = [c(i, 24000 + i, 24001 + i, 23999 + i, 24000 + i) for i in range(75)]  # one session, rising
+    h = bt.htf_trend(up, 15, span=3)
+    # 15-minute bars close after candles 2, 5, 8 (09:30, 09:45, 10:00); the trend needs 3 of them
+    assert h[7] == 0 and h[8] == 1 and h[-1] == 1
+
+
+def test_htf_filter_blocks_counter_trend(monkeypatch):
+    up = [c(i, 24000 + 2 * i, 24001 + 2 * i, 23999 + 2 * i, 24000 + 2 * i) for i in range(75)]
+    states = [0] * 75
+    states[66] = -1  # a PE signal late in a rising day
+    assert len(run_t(monkeypatch, up, states)) == 1
+    p = bt.Params(premium=D("100"), delta=D("0.5"), lot_size=65, htf_minutes=15)
+    assert run_t(monkeypatch, up, states, p) == []
+    states[66] = 1  # a CE signal agrees with the trend
+    assert len(run_t(monkeypatch, up, states, p)) == 1
+
+
+def test_atr_stop_sets_the_initial_stop_from_volatility(monkeypatch):
+    candles = [c(i, 24000, 24020, 23980, 24000) for i in range(30)] + [c(30, 24000, 24001, 23999, 24000)]
+    states = [0] * 31
+    states[28] = 1
+    p = bt.Params(premium=D("100"), delta=D("0.5"), lot_size=65, atr_stop_mult=1)
+    t = run_t(monkeypatch, candles, states, p)
+    # ATR ~40 points x 1 x delta 0.5 = 20 premium points = 20% of 100
+    assert t and D("15") <= D(t[0]["stop_pct"]) <= D("25")

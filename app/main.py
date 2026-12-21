@@ -673,7 +673,7 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
         result = S(request).db.get_setting("backtest_last") or {"trades": []}
         buf = io.StringIO()
         cols = ["strategy", "side", "entry_time", "exit_time", "entry_index", "entry_premium", "exit_premium",
-                "reason", "pnl", "charges"]
+                "reason", "pnl", "charges", "stop_pct"]
         w = csv.DictWriter(buf, fieldnames=cols)
         w.writeheader()
         for t in result.get("trades", []):
@@ -705,6 +705,15 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
             cooldown = int(form.get("cooldown") or "0")
             if not (0 <= cooldown <= 120):
                 raise ValueError("cooldown must be 0-120 minutes")
+            adx_min = float(form.get("adx_min") or "0")
+            if not (0 <= adx_min <= 60):
+                raise ValueError("ADX minimum must be 0-60")
+            htf = int(form.get("htf") or "0")
+            if htf not in (0, 15, 30, 60):
+                raise ValueError("higher timeframe must be 0, 15, 30 or 60 minutes")
+            atr_mult = float(form.get("atr_mult") or "0")
+            if not (0 <= atr_mult <= 5):
+                raise ValueError("ATR stop multiple must be 0-5")
             extra = Decimal(str(form.get("extra") or "0"))
             if not (Decimal("0") <= extra <= Decimal("1000")):
                 raise ValueError("extra cost per trade must be 0-1000")
@@ -722,6 +731,7 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
             entry_end=settings.entry_end, square_off=settings.square_off,
             max_trades_per_day=settings.max_trades_per_day, max_daily_loss=settings.max_daily_loss,
             extra_cost_per_trade=extra, cooldown_after_loss_min=cooldown,
+            adx_min=adx_min, htf_minutes=htf, atr_stop_mult=atr_mult,
         )
         st.backtest_job.update({"running": True, "started": ist_str(to_iso(st.clock.now())), "error": None})
 
@@ -732,6 +742,7 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
                     raise RuntimeError("Kite returned no candles (is Kite logged in today?)")
                 result = await asyncio.to_thread(bt.run, candles, daily, keys, params)
                 result.update({"days": days, "premium": str(premium), "delta": str(delta), "extra": str(extra), "cooldown": cooldown, "stop_pct": str(stop_pct),
+                               "adx_min": adx_min, "htf": htf, "atr_mult": atr_mult,
                                "lot_size": lot,
                                "lots": params.lots, "ran_at": ist_str(to_iso(st.clock.now()))})
                 st.db.set_setting("backtest_last", result)

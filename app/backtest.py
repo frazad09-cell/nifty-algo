@@ -19,6 +19,7 @@ from decimal import Decimal
 from . import strategy as rules
 from .charges import total as charges_total
 from .clock import IST
+from .signals import indicators as ind
 from .signals.strategies import STRATEGIES, Candle, DayHLC
 
 FIVE = timedelta(minutes=5)
@@ -39,6 +40,10 @@ class Params:
     max_daily_loss: Decimal = Decimal("3000")
     cooldown_after_loss_min: int = 0  # no new entry for N minutes after a losing exit (same strategy)
     extra_cost_per_trade: Decimal = Decimal("0")  # optional slippage allowance on top of the computed charges
+    # optional filters (0 = off)
+    adx_min: float = 0  # enter only when ADX(14) on 5m candles is at least this (skips sideways markets)
+    htf_minutes: int = 0  # enter only in the direction of the 15/30/60-minute trend (close vs EMA20)
+    atr_stop_mult: float = 0  # initial stop = this x ATR(14) of 5m candles in index points, via delta
 
     @property
     def qty(self) -> int:
@@ -59,9 +64,41 @@ def _round(p: Decimal, tick: Decimal) -> Decimal:
     return (p / tick).quantize(Decimal("1")) * tick
 
 
+OPEN_T = time(9, 15)
+
+
+def htf_trend(candles: list[Candle], minutes: int, span: int = 20) -> list[int]:
+    """For each 5m candle: +1/-1/0 = the higher-timeframe close above/below its EMA, from completed HTF bars only.
+
+    HTF bars are built from the session open (09:15) in blocks of `minutes`; a bar counts once its last
+    5-minute candle has closed, so the value at candle i never looks ahead."""
+    alpha = 2.0 / (span + 1.0)
+    ema_v = None
+    count = 0
+    cur = 0
+    out: list[int] = []
+    for c in candles:
+        start = c.start.astimezone(IST)
+        mins = (start.hour * 60 + start.minute + 5) - (OPEN_T.hour * 60 + OPEN_T.minute)
+        if mins % minutes == 0 or (start + FIVE).time() >= time(15, 30):
+            close = float(c.close)
+            ema_v = close if ema_v is None else alpha * close + (1 - alpha) * ema_v
+            count += 1
+            if count >= span:
+                cur = 1 if close > ema_v else (-1 if close < ema_v else 0)
+        out.append(cur)
+    return out
+
+
 def simulate_strategy(key: str, candles: list[Candle], ctx: dict, p: Params) -> list[dict]:
     sd = STRATEGIES[key]
     states = sd.fn(candles, ctx)
+    hi = [float(c.high) for c in candles]
+    lo = [float(c.low) for c in candles]
+    cl = [float(c.close) for c in candles]
+    adx_s = ind.adx(hi, lo, cl) if p.adx_min else None
+    atr_s = ind.atr(hi, lo, cl) if p.atr_stop_mult else None
+    htf = htf_trend(candles, p.htf_minutes) if p.htf_minutes else None
     trades: list[dict] = []
     pos: dict | None = None
     day_trades: dict[date, int] = {}
@@ -121,11 +158,20 @@ def simulate_strategy(key: str, candles: list[Candle], ctx: dict, p: Params) -> 
                 continue
             if cool_until is not None and start + FIVE < cool_until:
                 continue
+            if adx_s is not None and (adx_s[i] is None or adx_s[i] < p.adx_min):
+                continue
+            if htf is not None and htf[i] != sig:
+                continue
+            stop_pct = p.initial_stop_pct
+            if atr_s is not None:
+                # stop distance in index points -> premium points via delta -> % of entry premium, kept 2-25%
+                pts = Decimal(str(atr_s[i])) * Decimal(str(p.atr_stop_mult)) * p.delta
+                stop_pct = min(max(pts * 100 / p.premium, Decimal(2)), Decimal(25)).quantize(Decimal("0.01"))
             day_trades[d] = day_trades.get(d, 0) + 1
             pos = {
                 "dir": sig, "entry_i": i + 1, "entry_idx": Decimal(str(nxt.open)), "entry_prem": p.premium,
                 "entry_time": nxt.start.astimezone(IST),
-                "state": rules.initial_state(p.premium, p.tick, p.initial_stop_pct),
+                "state": rules.initial_state(p.premium, p.tick, stop_pct), "stop_pct": stop_pct,
             }
     return trades
 
@@ -140,6 +186,7 @@ def _close(trades, pos, key, at: datetime, exit_prem: Decimal, reason: str, qty:
         "entry_index": float(pos["entry_idx"]), "entry_premium": str(pos["entry_prem"]),
         "exit_premium": str(exit_prem), "reason": reason, "pnl": str(pnl),
         "charges": str(charges_total(pos["entry_prem"], exit_prem, qty)),
+        "stop_pct": str(pos.get("stop_pct", "")),
     })
 
 

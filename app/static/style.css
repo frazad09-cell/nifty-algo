@@ -39,3 +39,5 @@ input[type=text], input:not([type]), input[type=password], input[type=number], i
 .msg { padding: 8px 12px; border-left: 4px solid var(--ok); background: #1a7f3714; }
 code.url { display: block; padding: 6px 8px; border: 1px dashed var(--line); word-break: break-all; user-select: all; margin: 4px 0 8px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+fieldset { border: 1px solid #333; border-radius: 6px; padding: 8px 12px; margin: 8px 0; }
+legend { padding: 0 4px; color: #aaa; }

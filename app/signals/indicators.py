@@ -181,3 +181,32 @@ def supertrend(high: Sequence[float], low: Sequence[float], close: Sequence[floa
             direction[i] = d
         line[i] = flb if direction[i] == 1 else fub
     return line, direction
+
+
+def adx(high: Sequence[float], low: Sequence[float], close: Sequence[float], period: int = 14) -> Series:
+    """Wilder's ADX (trend strength, 0-100; above ~20-25 is usually read as trending). None until warmed up."""
+    n = len(close)
+    out: Series = [None] * n
+    if n < 2:
+        return out
+    alpha = 1.0 / period
+    tr_s = pdm_s = mdm_s = adx_v = None
+    for i in range(1, n):
+        up, down = high[i] - high[i - 1], low[i - 1] - low[i]
+        pdm = up if (up > down and up > 0) else 0.0
+        mdm = down if (down > up and down > 0) else 0.0
+        tr = max(high[i] - low[i], abs(high[i] - close[i - 1]), abs(low[i] - close[i - 1]))
+        if tr_s is None:
+            tr_s, pdm_s, mdm_s = tr, pdm, mdm
+        else:
+            tr_s = alpha * tr + (1 - alpha) * tr_s
+            pdm_s = alpha * pdm + (1 - alpha) * pdm_s
+            mdm_s = alpha * mdm + (1 - alpha) * mdm_s
+        if tr_s <= 0:
+            continue
+        pdi, mdi = 100 * pdm_s / tr_s, 100 * mdm_s / tr_s
+        dx = 0.0 if pdi + mdi == 0 else 100 * abs(pdi - mdi) / (pdi + mdi)
+        adx_v = dx if adx_v is None else alpha * dx + (1 - alpha) * adx_v
+        if i >= 2 * period:
+            out[i] = adx_v
+    return out
