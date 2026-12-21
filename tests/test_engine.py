@@ -38,6 +38,20 @@ def test_paper_entry_waits_for_first_fresh_positive_atp(tmp_path, run):
     run(go())
 
 
+def test_paper_entry_at_ltp_by_default(tmp_path, run):
+    async def go():
+        h = Harness(tmp_path, paper_entry_price="ltp")
+        await h.signal("C")
+        t = token_of(h)
+        await h.push(t, "81.20", atp="93.58")  # day average far from the price now (near expiry)
+        p = h.pos()
+        assert p["status"] == "OPEN" and D(p["entry_price"]) == D("81.20")
+        assert D(p["stop_price"]) == D("78.80")  # 81.20 * 0.97 = 78.764 -> 78.80
+        await h.push(t, "81.00")
+        assert h.pos()["status"] == "OPEN"  # no instant stop-out
+    run(go())
+
+
 def test_pe_signal_buys_put(tmp_path, run):
     async def go():
         h = Harness(tmp_path)

@@ -27,7 +27,7 @@ flowchart TD
 2. **Routing.** In Settings you choose, per indicator, which sources (Chartink, TradingView) and sides (CE, PE) are accepted. Changes apply to the next alert without a restart.
 3. **Contract.** The app takes a fresh NIFTY spot from the feed, then picks the nearest unexpired listed expiry and the nearest listed strike from the Kite instrument master. You can configure an explicit expiry and strike instead. Quantity is lots × the contract's lot size.
 4. **Entry.**
-   * Paper: the first fresh tick with a positive average traded price (ATP).
+   * Paper: the first fresh tick after the signal, at its LTP (PAPER_ENTRY_PRICE=atp uses the day average traded price instead).
    * Live: a LIMIT BUY at LTP + 1%, a marketable limit (Kite rejects plain MARKET orders sent without market protection). P&L uses the **actual fill price**.
 5. **Stop and target.** These apply to each trade on gross P&L, before charges.
 

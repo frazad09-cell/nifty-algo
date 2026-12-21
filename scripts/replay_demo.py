@@ -35,7 +35,8 @@ def main() -> int:
     tmp = tempfile.mkdtemp()
     settings = replace(Settings(), database_path=f"{tmp}/demo.db", route_secret=SECRET,
                        public_hostname="demo.duckdns.org", tradingview_enabled=True, max_open_positions=2,
-                       spot_wait_seconds=2, cookie_secure=False)
+                       spot_wait_seconds=2, cookie_secure=False,
+                       paper_entry_price="atp")  # the scripted price path below is written for ATP fills
     clock = FakeClock(START)
     feed = ManualFeed()
     app = create_app(settings, clock=clock, feed=feed, instrument_source=DemoInstrumentSource(START.date()))

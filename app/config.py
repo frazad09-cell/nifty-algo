@@ -78,6 +78,7 @@ class Settings:
     sl_limit_buffer_pct: Decimal = Decimal("5.0")
     sl_grace_seconds: int = 5
     initial_stop_pct: Decimal = Decimal("3")
+    paper_entry_price: str = "ltp"  # paper fill: "ltp" (price now, like a live order) or "atp" (day average)
 
     entry_start: time = time(9, 20)
     entry_end: time = time(15, 0)
@@ -130,6 +131,7 @@ def load_settings() -> Settings:
         sl_limit_buffer_pct=_dec("SL_LIMIT_BUFFER_PCT", "5.0"),
         sl_grace_seconds=_int("SL_GRACE_SECONDS", 5),
         initial_stop_pct=_dec("INITIAL_STOP_PCT", "3"),
+        paper_entry_price=(_get("PAPER_ENTRY_PRICE", "ltp") or "ltp").lower(),
         entry_start=_time("ENTRY_START", "09:20"),
         entry_end=_time("ENTRY_END", "15:00"),
         square_off=_time("SQUARE_OFF", "15:15"),
@@ -150,6 +152,8 @@ def validate(s: Settings) -> None:
         raise ConfigError("TRADING_MODE must be 'paper' or 'live'")
     if s.market_data not in {"replay", "kite"}:
         raise ConfigError("MARKET_DATA must be 'replay' or 'kite'")
+    if s.paper_entry_price not in ("ltp", "atp"):
+        raise ConfigError("PAPER_ENTRY_PRICE must be 'ltp' or 'atp'")
     if s.lots < 1 or s.lots > 10:
         raise ConfigError("LOTS must be between 1 and 10")
     if s.product not in {"MIS", "NRML"}:

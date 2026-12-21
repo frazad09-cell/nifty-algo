@@ -349,10 +349,13 @@ class Engine:
             self.notify()
 
     def paper_try_entry(self, p: dict, tick: Tick) -> None:
+        """Fill a paper entry on the first fresh tick after the signal. By default at the LTP (what a live order
+        would pay now); PAPER_ENTRY_PRICE=atp uses the day's average traded price instead."""
         created = from_iso(p["created_at"])
-        if tick.atp is None or tick.atp <= 0 or tick.received_at < created:
+        price = tick.atp if self.settings.paper_entry_price == "atp" else tick.ltp
+        if price is None or price <= 0 or tick.received_at < created:
             return
-        self.mark_open(p, tick.atp, p["quantity"], tick.received_at)
+        self.mark_open(p, price, p["quantity"], tick.received_at)
 
     def mark_open(self, p: dict, entry: Decimal, qty: int, at: datetime,
                   entry_order_id: str | None = None) -> strategy.TrailState | None:
@@ -453,7 +456,7 @@ class Engine:
         # paper entries that never saw a qualifying ATP tick
         for p in self.db.all("SELECT * FROM positions WHERE status='PENDING' AND mode='paper'"):
             if (now - from_iso(p["created_at"])).total_seconds() > self.settings.entry_timeout_seconds:
-                self.fail(p["id"], "ENTRY_TIMEOUT: no fresh positive ATP tick")
+                self.fail(p["id"], "ENTRY_TIMEOUT: no fresh positive price tick")
         # end-of-day square off
         n = ist(now)
         if self.settings.enforce_market_hours and n.weekday() < 5 and n.time() >= self.settings.square_off:

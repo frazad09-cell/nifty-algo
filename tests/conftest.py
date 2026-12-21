@@ -37,6 +37,7 @@ def make_settings(tmp_path, **kw) -> Settings:
         sl_grace_seconds=0,
         max_trades_per_day=10,
         max_open_positions=1,
+        paper_entry_price="atp",
     )
     if kw.get("trading_mode") == "live":
         kw.setdefault("live_confirm", LIVE_CONFIRM_PHRASE)
