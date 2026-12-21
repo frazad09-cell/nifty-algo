@@ -31,6 +31,7 @@
       </select></label>
     <label>Assumed ATM premium at entry (₹) <input type="number" name="premium" value="120" min="10" max="1000" step="1"></label>
     <label>Assumed option delta <input type="number" name="delta" value="0.5" min="0.1" max="1" step="0.05"></label>
+    <label>Initial stop-loss (% of entry premium; the app uses {{ settings_stop_pct }}%) <input type="number" name="stop_pct" value="{{ settings_stop_pct }}" min="1" max="30" step="0.5"></label>
     <label>Cooldown after a losing trade (minutes, same strategy; 0 = off) <input type="number" name="cooldown" value="{{ settings_cooldown }}" min="0" max="120" step="5"></label>
     <label>Extra cost per trade for slippage (₹, added on top of the computed charges) <input type="number" name="extra" value="0" min="0" max="1000" step="5"></label>
     <fieldset><legend>Strategies</legend>
@@ -48,7 +49,7 @@
 <section class="card">
   <h2>Results</h2>
   <p class="small">{{ result.from }} to {{ result.to }} · {{ result.sessions }} sessions · {{ result.candles }} candles ·
-    premium ₹{{ result.premium }} · delta {{ result.delta }} · {% if result.extra is defined %}charges computed per trade{% if result.extra|float > 0 %} + ₹{{ result.extra }} slippage{% endif %}{% else %}charges ₹{{ result.cost or 0 }}/trade{% endif %} {% if result.cooldown %}· cooldown {{ result.cooldown }} min after a loss {% endif %}· quantity {{ result.lot_size * result.lots }} · run {{ result.ran_at }}</p>
+    premium ₹{{ result.premium }} · delta {{ result.delta }} · {% if result.extra is defined %}charges computed per trade{% if result.extra|float > 0 %} + ₹{{ result.extra }} slippage{% endif %}{% else %}charges ₹{{ result.cost or 0 }}/trade{% endif %} {% if result.stop_pct %}· stop {{ result.stop_pct }}% {% endif %}{% if result.cooldown %}· cooldown {{ result.cooldown }} min after a loss {% endif %}· quantity {{ result.lot_size * result.lots }} · run {{ result.ran_at }}</p>
   <div class="scroll">
   <table>
     <thead><tr><th>Strategy</th><th>Trades</th><th>Win %</th><th>Wins / losses</th><th>Targets</th><th>Stops</th>

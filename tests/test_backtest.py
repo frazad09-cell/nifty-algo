@@ -217,3 +217,12 @@ def test_cooldown_after_a_loss_skips_signals(monkeypatch):
     t = run_t(monkeypatch, candles, states, cool)
     # stop inside 09:25-09:30 -> blocked until 09:45; next allowed signal closes 09:45, and so on
     assert [x["entry_time"][-5:] for x in t] == ["09:25", "09:45", "10:05"]
+
+
+def test_wider_initial_stop_survives_small_moves(monkeypatch):
+    candles = base([c(3, 24000, 24002, 23990, 23995), c(4, 23995, 24070, 23994, 24060)])
+    tight = run_t(monkeypatch, candles, [0, 0, 1, 1, 1])
+    assert tight[0]["reason"] == "STOP_LOSS"  # 3% of 100 = 3 premium = 6 index points
+    wide = run_t(monkeypatch, candles, [0, 0, 1, 1, 1],
+                 bt.Params(premium=D("100"), delta=D("0.5"), lot_size=65, initial_stop_pct=D("10")))
+    assert wide[0]["reason"] == "TARGET"
