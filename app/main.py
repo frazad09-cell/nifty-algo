@@ -21,6 +21,7 @@ from fastapi.templating import Jinja2Templates
 
 from .auth import COOKIE, LoginThrottle, SessionStore, verify_password
 from .broker import KiteBroker
+from .charges import total as charges_total
 from .clock import Clock, ist, ist_str, to_iso
 from .config import Settings, load_settings
 from .db import Database
@@ -79,6 +80,14 @@ class Broadcaster:
                     await ws.send_text(payload)
                 except Exception:  # noqa: BLE001
                     self.clients.discard(ws)
+
+
+def position_charges(r) -> Decimal:
+    """Estimated round-trip charges of a closed position (0 if prices are missing)."""
+    entry, exit_ = D(r["entry_price"]), D(r["exit_price"])
+    if entry is None or exit_ is None or not r["quantity"]:
+        return Decimal(0)
+    return charges_total(entry, exit_, int(r["quantity"]))
 
 
 class AppState:
@@ -189,7 +198,10 @@ class AppState:
     def strategy_stats(self) -> list[dict]:
         """Closed-trade performance per strategy (indicator) and mode, from the optional start date."""
         since = self.stats_since_iso()
-        sql = "SELECT indicator, mode, realized_pnl, exit_reason, exit_time FROM positions WHERE status='CLOSED'"
+        sql = (
+            "SELECT indicator, mode, realized_pnl, exit_reason, exit_time, entry_price, exit_price, quantity "
+            "FROM positions WHERE status='CLOSED'"
+        )
         args: list = []
         if since:
             sql += " AND exit_time>=?"
@@ -206,6 +218,8 @@ class AppState:
             pnls = [D(r["realized_pnl"]) or Decimal(0) for r in rows]
             reasons = [r["exit_reason"] or "" for r in rows]
             today = [D(r["realized_pnl"]) or Decimal(0) for r in rows if lo <= (r["exit_time"] or "") < hi]
+            fees = [position_charges(r) for r in rows]
+            fees_today = sum((f for f, r in zip(fees, rows, strict=True) if lo <= (r["exit_time"] or "") < hi), Decimal(0))
             wins = sum(1 for x in pnls if x > 0)
             targets = sum(1 for x in reasons if x == "TARGET")
             stops = sum(1 for x in reasons if x.startswith(("STOP_LOSS", "TRAIL_STOP")))
@@ -220,7 +234,10 @@ class AppState:
                 "total_pnl": str(sum(pnls, Decimal(0))),
                 "avg_pnl": str((sum(pnls, Decimal(0)) / len(rows)).quantize(Decimal("0.01"))) if rows else None,
                 "best": str(max(pnls)) if pnls else None, "worst": str(min(pnls)) if pnls else None,
+                "charges": str(sum(fees, Decimal(0))),
+                "net_pnl": str(sum(pnls, Decimal(0)) - sum(fees, Decimal(0))),
                 "today_trades": len(today), "today_pnl": str(sum(today, Decimal(0))),
+                "today_net": str(sum(today, Decimal(0)) - fees_today),
                 "open": sum(1 for a in active if a["indicator"] == name and a["mode"] == m),
             })
         return out
@@ -233,9 +250,13 @@ class AppState:
                         "duplicate_count, position_id, scan_name, signal_time_raw "
                         "FROM events ORDER BY id DESC LIMIT 30")
         lo, hi = self.engine.today_bounds()
-        closed_today = db.all("SELECT realized_pnl FROM positions WHERE status='CLOSED' AND exit_time>=? AND exit_time<?",
-                              (lo, hi))
+        closed_today = db.all(
+            "SELECT realized_pnl, entry_price, exit_price, quantity FROM positions "
+            "WHERE status='CLOSED' AND exit_time>=? AND exit_time<?",
+            (lo, hi),
+        )
         realized = sum((D(r["realized_pnl"]) or Decimal(0) for r in closed_today), Decimal(0))
+        charges_today = sum((position_charges(r) for r in closed_today), Decimal(0))
         rows = []
         unrealized_total = Decimal(0)
         for p in active + recent:
@@ -267,7 +288,8 @@ class AppState:
                      "user_id": self.kite.user_id()},
             "elastic_ip": self.settings.configured_elastic_ip,
             "ip_check": db.get_setting("ip_check"),
-            "summary": {"realized_today": str(realized), "unrealized": str(unrealized_total),
+            "summary": {"realized_today": str(realized), "charges_today": str(charges_today),
+                        "net_today": str(realized - charges_today), "unrealized": str(unrealized_total),
                         "open": len(active), "entry_block": self.engine.entry_block_reason()},
             "positions": rows,
             "events": events,
@@ -675,9 +697,9 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
                 raise ValueError("days must be 30, 60, 90 or 180")
             premium = Decimal(str(form.get("premium", "120")))
             delta = Decimal(str(form.get("delta", "0.5")))
-            cost = Decimal(str(form.get("cost", "60")))
-            if not (Decimal("0") <= cost <= Decimal("1000")):
-                raise ValueError("cost per trade must be 0-1000")
+            extra = Decimal(str(form.get("extra") or "0"))
+            if not (Decimal("0") <= extra <= Decimal("1000")):
+                raise ValueError("extra cost per trade must be 0-1000")
             if not (Decimal("10") <= premium <= Decimal("1000")) or not (Decimal("0.1") <= delta <= Decimal("1")):
                 raise ValueError("premium must be 10-1000 and delta 0.1-1")
             keys = [k for k in form.getlist("strategy") if k in STRATEGIES]
@@ -691,7 +713,7 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
             initial_stop_pct=settings.initial_stop_pct, entry_start=settings.entry_start,
             entry_end=settings.entry_end, square_off=settings.square_off,
             max_trades_per_day=settings.max_trades_per_day, max_daily_loss=settings.max_daily_loss,
-            cost_per_trade=cost,
+            extra_cost_per_trade=extra,
         )
         st.backtest_job.update({"running": True, "started": ist_str(to_iso(st.clock.now())), "error": None})
 
@@ -701,7 +723,7 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
                 if not candles:
                     raise RuntimeError("Kite returned no candles (is Kite logged in today?)")
                 result = await asyncio.to_thread(bt.run, candles, daily, keys, params)
-                result.update({"days": days, "premium": str(premium), "delta": str(delta), "cost": str(cost),
+                result.update({"days": days, "premium": str(premium), "delta": str(delta), "extra": str(extra),
                                "lot_size": lot,
                                "lots": params.lots, "ran_at": ist_str(to_iso(st.clock.now()))})
                 st.db.set_setting("backtest_last", result)

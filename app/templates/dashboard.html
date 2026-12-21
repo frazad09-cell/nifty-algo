@@ -11,7 +11,8 @@
 </section>
 
 <section class="summary">
-  <div class="stat"><span>Realized today</span><b id="realized">{{ snap.summary.realized_today }}</b></div>
+  <div class="stat"><span>Realized today</span><b id="realized">{{ snap.summary.realized_today }}</b>
+    <span class="small" id="net-today"></span></div>
   <div class="stat"><span>Unrealized</span><b id="unrealized">{{ snap.summary.unrealized }}</b></div>
   <div class="stat"><span>Open / pending</span><b id="open">{{ snap.summary.open }}</b></div>
   <div class="stat kill">
@@ -34,8 +35,8 @@
 <table>
   <thead><tr>
     <th>Strategy</th><th>Mode</th><th>Sides</th><th>Closed trades</th><th>Win %</th><th>Wins / losses</th>
-    <th>Targets</th><th>Stops</th><th>Other exits</th><th>Total P&amp;L</th><th>Avg P&amp;L</th><th>Best</th><th>Worst</th>
-    <th>Today</th><th>Open</th>
+    <th>Targets</th><th>Stops</th><th>Other exits</th><th>Total P&amp;L</th><th>Charges</th><th>Net P&amp;L</th><th>Avg P&amp;L</th><th>Best</th><th>Worst</th>
+    <th>Today (net)</th><th>Open</th>
   </tr></thead>
   <tbody id="strategies"></tbody>
 </table>

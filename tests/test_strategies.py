@@ -129,6 +129,10 @@ def test_strategy_performance_table(tmp_path, run):
         assert D(n["total_pnl"]) == D("1755") and D(n["avg_pnl"]) == D("877.50")
         assert D(n["best"]) == D("2015") and D(n["worst"]) == D("-260")
         assert n["today_trades"] == 2 and n["configured"] and n["sides"] == "CE/PE"
+        assert D("120") < D(n["charges"]) < D("150")  # two round trips at ~Rs 65 each
+        assert D(n["net_pnl"]) == D("1755") - D(n["charges"]) and D(n["today_net"]) == D(n["net_pnl"])
+        summ = app.state.s.snapshot()["summary"]
+        assert D(summ["net_today"]) == D(summ["realized_today"]) - D(summ["charges_today"])
         o = stats["orb"]
         assert o["trades"] == 1 and o["other_exits"] == 1 and not o["configured"]
         app.state.s.db.set_setting("stats_since", "2026-12-17")  # after these trades

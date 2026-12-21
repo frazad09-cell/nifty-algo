@@ -62,6 +62,7 @@
     }
     $("realized").textContent = money(s.summary.realized_today);
     $("realized").className = pnlClass(s.summary.realized_today);
+    $("net-today").textContent = "after charges " + money(s.summary.charges_today) + ": " + money(s.summary.net_today);
     $("unrealized").textContent = money(s.summary.unrealized);
     $("unrealized").className = pnlClass(s.summary.unrealized);
     $("open").textContent = s.summary.open;
@@ -78,9 +79,11 @@
       cell(tr, r.trades ? r.wins + " / " + r.losses : "");
       cell(tr, r.targets); cell(tr, r.stops); cell(tr, r.other_exits);
       cell(tr, money(r.total_pnl), pnlClass(r.total_pnl));
+      cell(tr, r.trades ? money(r.charges) : "");
+      cell(tr, money(r.net_pnl), pnlClass(r.net_pnl));
       cell(tr, money(r.avg_pnl), pnlClass(r.avg_pnl));
       cell(tr, money(r.best), pnlClass(r.best)); cell(tr, money(r.worst), pnlClass(r.worst));
-      cell(tr, r.today_trades ? r.today_trades + " · " + money(r.today_pnl) : "", pnlClass(r.today_trades ? r.today_pnl : ""));
+      cell(tr, r.today_trades ? r.today_trades + " · " + money(r.today_net) : "", pnlClass(r.today_trades ? r.today_net : ""));
       cell(tr, r.open || "");
       sb.appendChild(tr);
     }

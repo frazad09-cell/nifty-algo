@@ -7,7 +7,8 @@ trailing floors, Rs 2,000 target, entries only in the entry window, square-off, 
 
 Signals use the close of a completed candle; the entry is the next candle's open. Inside each later candle
 the adverse extreme is checked before the favourable one (pessimistic), and a gap through the stop or target
-at a candle's open exits at that open. P&L is shown gross and net of an estimated fixed cost per round trip (default Rs 60)."""
+at a candle's open exits at that open. P&L is shown gross and net of
+estimated Zerodha charges per round trip (app.charges) plus an optional extra amount per trade for slippage."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
 from . import strategy as rules
+from .charges import total as charges_total
 from .clock import IST
 from .signals.strategies import STRATEGIES, Candle, DayHLC
 
@@ -35,7 +37,7 @@ class Params:
     square_off: time = time(15, 15)
     max_trades_per_day: int = 5
     max_daily_loss: Decimal = Decimal("3000")
-    cost_per_trade: Decimal = Decimal("60")  # estimated round-trip brokerage, STT, exchange and GST
+    extra_cost_per_trade: Decimal = Decimal("0")  # optional slippage allowance on top of the computed charges
 
     @property
     def qty(self) -> int:
@@ -130,11 +132,13 @@ def _close(trades, pos, key, at: datetime, exit_prem: Decimal, reason: str, qty:
         "entry_time": pos["entry_time"].strftime("%Y-%m-%d %H:%M"), "exit_time": at.strftime("%Y-%m-%d %H:%M"),
         "entry_index": float(pos["entry_idx"]), "entry_premium": str(pos["entry_prem"]),
         "exit_premium": str(exit_prem), "reason": reason, "pnl": str(pnl),
+        "charges": str(charges_total(pos["entry_prem"], exit_prem, qty)),
     })
 
 
-def summarize(key: str, trades: list[dict], cost_per_trade: Decimal = Decimal("0")) -> dict:
+def summarize(key: str, trades: list[dict], extra_cost_per_trade: Decimal = Decimal("0")) -> dict:
     pnls = [Decimal(t["pnl"]) for t in trades]
+    costs = sum((Decimal(t.get("charges") or 0) for t in trades), Decimal(0)) + extra_cost_per_trade * len(trades)
     wins = sum(1 for x in pnls if x > 0)
     cum = peak = Decimal(0)
     max_dd = Decimal(0)
@@ -154,8 +158,8 @@ def summarize(key: str, trades: list[dict], cost_per_trade: Decimal = Decimal("0
         "avg_pnl": str((sum(pnls, Decimal(0)) / len(pnls)).quantize(Decimal("0.01"))) if pnls else None,
         "best": str(max(pnls)) if pnls else None, "worst": str(min(pnls)) if pnls else None,
         "max_drawdown": str(max_dd), "trading_days": len(days),
-        "costs": str(cost_per_trade * len(trades)),
-        "net_pnl": str(sum(pnls, Decimal(0)) - cost_per_trade * len(trades)),
+        "costs": str(costs),
+        "net_pnl": str(sum(pnls, Decimal(0)) - costs),
     }
 
 
@@ -166,7 +170,7 @@ def run(candles: list[Candle], daily: list[Candle], keys: list[str], p: Params) 
     summary, all_trades = [], []
     for key in keys:
         trades = simulate_strategy(key, candles, ctx, p)
-        summary.append(summarize(key, trades, p.cost_per_trade))
+        summary.append(summarize(key, trades, p.extra_cost_per_trade))
         all_trades.extend(trades)
     all_trades.sort(key=lambda t: t["entry_time"])
     first = candles[0].start.astimezone(IST).strftime("%d-%b-%Y") if candles else ""
