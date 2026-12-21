@@ -63,5 +63,5 @@
 </div>
 <script id="initial" type="application/json">{{ snap | tojson }}</script>
 <script>window.CSRF = {{ csrf | tojson }};</script>
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v={{ asset_v }}"></script>
 {% endblock %}

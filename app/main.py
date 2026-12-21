@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import secrets
@@ -42,6 +43,19 @@ log = logging.getLogger("nifty.web")
 BASE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(BASE / "templates"))
 templates.env.filters["ist"] = ist_str
+
+
+def _asset_version() -> str:
+    """Short hash of the static files, so browsers fetch new JS/CSS after each deploy."""
+    h = hashlib.sha256()
+    for f in sorted((BASE / "static").glob("*")):
+        if f.is_file():
+            h.update(f.name.encode())
+            h.update(f.read_bytes())
+    return h.hexdigest()[:10]
+
+
+templates.env.globals["asset_v"] = _asset_version()
 
 
 class Broadcaster:
