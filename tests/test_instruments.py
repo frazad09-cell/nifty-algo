@@ -70,3 +70,16 @@ def test_kite_rows_parsing_keeps_only_nifty_options():
     ]
     out = from_kite_rows(rows)
     assert len(out) == 1 and out[0].strike == D("24000") and out[0].tick_size == D("0.05")
+
+
+def test_roll_skips_an_expiry_one_day_away():
+    mon = datetime(2026, 12, 21, 10, 0, tzinfo=IST)  # Monday; nearest expiry Tue 22-Dec
+    r = resolver(date(2026, 12, 21))
+    assert r.resolve("C", D("24000"), mon).expiry == date(2026, 12, 22)  # roll off (default 0 here)
+    assert r.resolve("C", D("24000"), mon, roll_days=1).expiry == date(2026, 12, 29)
+    tue = datetime(2026, 12, 22, 10, 0, tzinfo=IST)  # expiry day itself
+    assert resolver(date(2026, 12, 22)).resolve("C", D("24000"), tue, roll_days=1).expiry == date(2026, 12, 29)
+    # far from expiry nothing changes
+    assert resolver().resolve("C", D("24000"), WED, roll_days=1).expiry == date(2026, 12, 22)
+    # an explicit expiry is never rolled
+    assert r.resolve("C", D("24000"), mon, "2026-12-22", roll_days=1).expiry == date(2026, 12, 22)

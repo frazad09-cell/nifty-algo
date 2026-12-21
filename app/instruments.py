@@ -130,6 +130,7 @@ class InstrumentResolver:
         now_ist: datetime,
         expiry_override: str | None = None,
         strike_override: Decimal | None = None,
+        roll_days: int = 0,
     ) -> Instrument:
         option_type = {"C": "CE", "P": "PE"}.get(side)
         if option_type is None:
@@ -160,6 +161,11 @@ class InstrumentResolver:
             )
             if not live:
                 raise ResolutionError("no unexpired NIFTY expiry listed")
+            if roll_days > 0:
+                # close to expiry the premium is small and jumpy: a 3% stop is a couple of rupees of noise
+                later = [e for e in live if (e - today).days > roll_days]
+                if later:
+                    live = later
             chain = [i for i in candidates if i.expiry == live[0]]
 
         if strike_override is not None:

@@ -37,6 +37,7 @@ class Params:
     square_off: time = time(15, 15)
     max_trades_per_day: int = 5
     max_daily_loss: Decimal = Decimal("3000")
+    cooldown_after_loss_min: int = 0  # no new entry for N minutes after a losing exit (same strategy)
     extra_cost_per_trade: Decimal = Decimal("0")  # optional slippage allowance on top of the computed charges
 
     @property
@@ -65,6 +66,7 @@ def simulate_strategy(key: str, candles: list[Candle], ctx: dict, p: Params) -> 
     pos: dict | None = None
     day_trades: dict[date, int] = {}
     day_pnl: dict[date, Decimal] = {}
+    cool_until: datetime | None = None
     qty = p.qty
     target_px_offset = rules.FINAL_TARGET / qty
 
@@ -93,6 +95,9 @@ def simulate_strategy(key: str, candles: list[Candle], ctx: dict, p: Params) -> 
                     else:
                         exit_prem = ev.state.stop_price
                     _close(trades, pos, key, start, exit_prem, ev.exit_reason, qty, day_pnl)
+                    if p.cooldown_after_loss_min and Decimal(trades[-1]["pnl"]) < 0:
+                        # the exit happened inside this candle; count the cooldown from its close
+                        cool_until = start + FIVE + timedelta(minutes=p.cooldown_after_loss_min)
                     pos = None
                     break
             if pos is not None and close_t >= p.square_off:
@@ -113,6 +118,8 @@ def simulate_strategy(key: str, candles: list[Candle], ctx: dict, p: Params) -> 
             if day_trades.get(d, 0) >= p.max_trades_per_day:
                 continue
             if day_pnl.get(d, Decimal(0)) <= -p.max_daily_loss:
+                continue
+            if cool_until is not None and start + FIVE < cool_until:
                 continue
             day_trades[d] = day_trades.get(d, 0) + 1
             pos = {

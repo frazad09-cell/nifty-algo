@@ -205,3 +205,15 @@ def test_backtest_unavailable_without_kite(tmp_path):
         r = client.post("/admin/backtest", data={"csrf": csrf, "days": "30", "strategy": ["macd"]},
                         follow_redirects=False)
         assert "needs" in r.headers["location"].lower()
+
+
+def test_cooldown_after_a_loss_skips_signals(monkeypatch):
+    candles = [c(i, 24000, 24001, 23980, 24000) for i in range(20)]  # every entry candle hits the stop
+    states = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1] + [0] * 10
+    free = bt.Params(premium=D("100"), delta=D("0.5"), lot_size=65, max_trades_per_day=10)
+    assert len(run_t(monkeypatch, candles, states, free)) == 5
+    cool = bt.Params(premium=D("100"), delta=D("0.5"), lot_size=65, max_trades_per_day=10,
+                     cooldown_after_loss_min=15)
+    t = run_t(monkeypatch, candles, states, cool)
+    # stop inside 09:25-09:30 -> blocked until 09:45; next allowed signal closes 09:45, and so on
+    assert [x["entry_time"][-5:] for x in t] == ["09:25", "09:45", "10:05"]

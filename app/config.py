@@ -78,6 +78,8 @@ class Settings:
     sl_limit_buffer_pct: Decimal = Decimal("5.0")
     sl_grace_seconds: int = 5
     initial_stop_pct: Decimal = Decimal("3")
+    roll_expiry_days: int = 1  # use the next expiry when the nearest is this many days away or fewer; 0 = off
+    cooldown_after_loss_min: int = 0  # per strategy: no new entry for N minutes after a losing exit; 0 = off
     paper_entry_price: str = "ltp"  # paper fill: "ltp" (price now, like a live order) or "atp" (day average)
 
     entry_start: time = time(9, 20)
@@ -131,6 +133,8 @@ def load_settings() -> Settings:
         sl_limit_buffer_pct=_dec("SL_LIMIT_BUFFER_PCT", "5.0"),
         sl_grace_seconds=_int("SL_GRACE_SECONDS", 5),
         initial_stop_pct=_dec("INITIAL_STOP_PCT", "3"),
+        roll_expiry_days=_int("ROLL_EXPIRY_DAYS", 1),
+        cooldown_after_loss_min=_int("COOLDOWN_AFTER_LOSS_MIN", 0),
         paper_entry_price=(_get("PAPER_ENTRY_PRICE", "ltp") or "ltp").lower(),
         entry_start=_time("ENTRY_START", "09:20"),
         entry_end=_time("ENTRY_END", "15:00"),

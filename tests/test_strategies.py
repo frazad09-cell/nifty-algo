@@ -138,3 +138,15 @@ def test_strategy_performance_table(tmp_path, run):
         app.state.s.db.set_setting("stats_since", "2026-12-17")  # after these trades
         stats = {r["indicator"]: r for r in app.state.s.snapshot()["strategies"]}
         assert stats["nifty_signal"]["trades"] == 0 and "orb" not in stats
+
+
+def test_cooldown_after_a_losing_trade(tmp_path, run):
+    async def go():
+        h = Harness(tmp_path, cooldown_after_loss_min=15)
+        a = await open_trade(h, "go1")
+        await h.push(a["instrument_token"], "96")  # stop-loss, a loss
+        assert (await h.signal("C", indicator="go1"))["outcome"] == "BLOCKED_COOLDOWN_AFTER_LOSS"
+        assert (await h.signal("C", indicator="supertrend"))["outcome"] == "POSITION_CREATED"  # others unaffected
+        h.clock.advance(15 * 60)
+        assert (await h.signal("C", indicator="go1"))["outcome"] == "POSITION_CREATED"
+    run(go())

@@ -213,6 +213,15 @@ class Engine:
             return "MAX_TRADES_PER_DAY"
         if self.realized_today(indicator) <= -self.settings.max_daily_loss:
             return "MAX_DAILY_LOSS"
+        cool = self.settings.cooldown_after_loss_min
+        if cool > 0:
+            last = self.db.one(
+                "SELECT exit_time FROM positions WHERE indicator=? AND status='CLOSED' AND exit_time>=? "
+                "AND CAST(realized_pnl AS REAL) < 0 ORDER BY exit_time DESC LIMIT 1",
+                (indicator, lo),
+            )
+            if last and self.now() < from_iso(last["exit_time"]) + timedelta(minutes=cool):
+                return "COOLDOWN_AFTER_LOSS"
         return None
 
     # ------------------------------------------------------------------ alert queue
@@ -271,7 +280,8 @@ class Engine:
             return
         try:
             inst = self.resolver.resolve(
-                ev["side"], spot.ltp, ist(self.now()), expiry, D(strike_raw) if strike_raw else None
+                ev["side"], spot.ltp, ist(self.now()), expiry, D(strike_raw) if strike_raw else None,
+                roll_days=self.settings.roll_expiry_days,
             )
         except ResolutionError as exc:
             self.finish_event(ev["id"], "CONTRACT_ERROR", error=str(exc))

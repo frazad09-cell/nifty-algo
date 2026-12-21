@@ -25,7 +25,7 @@ flowchart TD
 
 1. **Alert.** The webhook URL holds an opaque route secret. The alert is validated, stored durably and answered with **HTTP 202** in milliseconds, so TradingView's 3-second limit is met. Retries are idempotent: the same alert returns `{"status":"duplicate"}` and never opens a second trade.
 2. **Routing.** In Settings you choose, per indicator, which sources (Chartink, TradingView) and sides (CE, PE) are accepted. Changes apply to the next alert without a restart.
-3. **Contract.** The app takes a fresh NIFTY spot from the feed, then picks the nearest unexpired listed expiry and the nearest listed strike from the Kite instrument master. You can configure an explicit expiry and strike instead. Quantity is lots × the contract's lot size.
+3. **Contract.** The app takes a fresh NIFTY spot from the feed, then picks the nearest unexpired listed expiry (skipping one that is ROLL_EXPIRY_DAYS=1 day away or less, where premiums are small and a 3% stop is noise) and the nearest listed strike from the Kite instrument master. You can configure an explicit expiry and strike instead. Quantity is lots × the contract's lot size.
 4. **Entry.**
    * Paper: the first fresh tick after the signal, at its LTP (PAPER_ENTRY_PRICE=atp uses the day average traded price instead).
    * Live: a LIMIT BUY at LTP + 1%, a marketable limit (Kite rejects plain MARKET orders sent without market protection). P&L uses the **actual fill price**.

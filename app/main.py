@@ -659,6 +659,7 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
             "csrf": sess["csrf"], "mode": settings.trading_mode, "job": st.backtest_job,
             "result": st.db.get_setting("backtest_last"), "strategies": STRATEGIES,
             "available": st.signals.source is not None, "msg": request.query_params.get("msg"),
+            "settings_cooldown": settings.cooldown_after_loss_min,
         })
 
     @app.get("/backtest.csv")
@@ -697,6 +698,9 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
                 raise ValueError("days must be 30, 60, 90 or 180")
             premium = Decimal(str(form.get("premium", "120")))
             delta = Decimal(str(form.get("delta", "0.5")))
+            cooldown = int(form.get("cooldown") or "0")
+            if not (0 <= cooldown <= 120):
+                raise ValueError("cooldown must be 0-120 minutes")
             extra = Decimal(str(form.get("extra") or "0"))
             if not (Decimal("0") <= extra <= Decimal("1000")):
                 raise ValueError("extra cost per trade must be 0-1000")
@@ -713,7 +717,7 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
             initial_stop_pct=settings.initial_stop_pct, entry_start=settings.entry_start,
             entry_end=settings.entry_end, square_off=settings.square_off,
             max_trades_per_day=settings.max_trades_per_day, max_daily_loss=settings.max_daily_loss,
-            extra_cost_per_trade=extra,
+            extra_cost_per_trade=extra, cooldown_after_loss_min=cooldown,
         )
         st.backtest_job.update({"running": True, "started": ist_str(to_iso(st.clock.now())), "error": None})
 
@@ -723,7 +727,7 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
                 if not candles:
                     raise RuntimeError("Kite returned no candles (is Kite logged in today?)")
                 result = await asyncio.to_thread(bt.run, candles, daily, keys, params)
-                result.update({"days": days, "premium": str(premium), "delta": str(delta), "extra": str(extra),
+                result.update({"days": days, "premium": str(premium), "delta": str(delta), "extra": str(extra), "cooldown": cooldown,
                                "lot_size": lot,
                                "lots": params.lots, "ran_at": ist_str(to_iso(st.clock.now()))})
                 st.db.set_setting("backtest_last", result)
