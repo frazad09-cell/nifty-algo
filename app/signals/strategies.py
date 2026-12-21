@@ -159,6 +159,46 @@ def opening_range_breakout(candles: list[Candle], ctx: Context) -> list[int]:
     return out
 
 
+def cpr_width_pct(day: DayHLC) -> float:
+    lv = ind.cpr_camarilla(day.high, day.low, day.close)
+    return (lv["cpr_tc"] - lv["cpr_bc"]) * 100.0 / lv["pivot"] if lv["pivot"] else 0.0
+
+
+def narrow_cpr_breakout(candles: list[Candle], ctx: Context, narrow_ratio: float = 0.6, lookback: int = 5,
+                        bar_minutes: int = 15) -> list[int]:
+    """Narrow CPR + previous-day high/low breakout, at most one signal a day.
+
+    A day counts as narrow when its CPR width (from the previous session) is below `narrow_ratio` x the average
+    width of the previous `lookback` sessions: a compressed range that often precedes a trending day. On such days
+    the first completed 15-minute bar (from 09:15) that closes above the previous day's high gives +1 (CE), below
+    its low -1 (PE). The state then stays the same for the rest of the day, so there is one entry at most."""
+    prev_day: dict[date, DayHLC] = ctx.get("prev_day", {})
+    dates = sorted(prev_day)
+    widths = {d: cpr_width_pct(prev_day[d]) for d in dates}
+    narrow: set[date] = set()
+    for k, d in enumerate(dates):
+        prior = [widths[x] for x in dates[max(0, k - lookback):k]]
+        if len(prior) == lookback and widths[d] < narrow_ratio * (sum(prior) / lookback):
+            narrow.add(d)
+    out: list[int] = []
+    day = None
+    state = 0
+    for c in candles:
+        t = c.start.astimezone(IST)
+        if t.date() != day:
+            day, state = t.date(), 0
+        if state == 0 and day in narrow:
+            mins = t.hour * 60 + t.minute + 5 - (9 * 60 + 15)
+            if mins % bar_minutes == 0:  # this 5-minute candle completes a 15-minute bar
+                pdh, pdl = prev_day[day].high, prev_day[day].low
+                if c.close > pdh:
+                    state = 1
+                elif c.close < pdl:
+                    state = -1
+        out.append(state)
+    return out
+
+
 @dataclass(frozen=True)
 class StrategyDef:
     key: str
@@ -174,6 +214,8 @@ STRATEGIES: dict[str, StrategyDef] = {
     "go1_int": StrategyDef("go1_int", "GO_1: EMA9/21 cross + RSI + candle colour (5m, internal twin)", go1, 40),
     "st_int": StrategyDef("st_int", "Supertrend(10,3) flip (5m, internal twin)", supertrend_flip, 30),
     "orb_int": StrategyDef("orb_int", "Opening range breakout, first 15 min (5m, internal twin)", opening_range_breakout, 5),
+    "cpr_pdh": StrategyDef("cpr_pdh", "Narrow CPR day + 15m close beyond previous day high/low (max 1 a day)",
+                           narrow_cpr_breakout, 3),
 }
 
 

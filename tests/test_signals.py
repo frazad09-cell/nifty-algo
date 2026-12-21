@@ -100,7 +100,7 @@ def test_cpr_camarilla_fib_long_and_short():
 
 
 def test_registry_has_all_internal_strategies():
-    assert set(STRATEGIES) == {"macd", "bollinger", "cpr", "go1_int", "st_int", "orb_int"}
+    assert set(STRATEGIES) == {"macd", "bollinger", "cpr", "go1_int", "st_int", "orb_int", "cpr_pdh"}
 
 
 # ---------------------------------------------------------------- runner
@@ -206,3 +206,33 @@ def test_runner_without_source_is_off(tmp_path, run):
         r = SignalRunner(h.db, FakeClock(NOW), None)
         assert await r.run_once() == [] and r.status()["enabled"] is False
     run(go())
+
+
+def _prev_days(today_hlc):
+    """Five ordinary days (CPR width ~0.28%) before DAY, then DAY's previous-session values."""
+    from datetime import timedelta as td
+    wide = DayHLC(24100, 23900, 24080)  # |2C-H-L|/3 = 53 points
+    prev = {(DAY - td(days=k)).date(): wide for k in range(1, 6)}
+    prev[DAY.date()] = today_hlc
+    return prev
+
+
+def test_narrow_cpr_breakout_fires_once_on_a_narrow_day():
+    from app.signals.strategies import narrow_cpr_breakout
+    prev = _prev_days(DayHLC(24100, 23900, 24002))  # CPR width ~1 point: narrow
+    closes = [24000, 24050, 24090, 24095, 24120, 24130, 24060, 23850, 23800]
+    s = narrow_cpr_breakout(bars(closes), {"prev_day": prev})
+    # 15-minute bars close on candles 2 (09:30), 5 (09:45), 8 (10:00); 24130 > PDH 24100 at 09:45
+    assert s[:5] == [0, 0, 0, 0, 0] and s[5] == 1
+    assert s[6:] == [1, 1, 1]  # sticky: the drop below PDL later gives no second entry
+    assert entry_signal(s[:6]) == 1 and entry_signal(s) == 0
+
+
+def test_narrow_cpr_breakout_ignores_normal_days_and_mid_bar_closes():
+    from app.signals.strategies import narrow_cpr_breakout
+    wide_today = _prev_days(DayHLC(24100, 23900, 24080))
+    closes = [24000, 24050, 24130, 24140, 24150, 24160]
+    assert set(narrow_cpr_breakout(bars(closes), {"prev_day": wide_today})) == {0}
+    narrow = _prev_days(DayHLC(24100, 23900, 24002))
+    closes = [24000, 24150, 24050, 24060, 24070, 24080]  # above PDH only inside the first 15-min bar
+    assert set(narrow_cpr_breakout(bars(closes), {"prev_day": narrow})) == {0}
