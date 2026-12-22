@@ -44,6 +44,7 @@ class Params:
     adx_min: float = 0  # enter only when ADX(14) on 5m candles is at least this (skips sideways markets)
     htf_minutes: int = 0  # enter only in the direction of the 15/30/60-minute trend (close vs EMA20)
     atr_stop_mult: float = 0  # initial stop = this x ATR(14) of 5m candles in index points, via delta
+    skip_weekdays: frozenset = frozenset()  # no new entries on these weekdays (0=Mon ... 1=Tue = NIFTY expiry)
 
     @property
     def qty(self) -> int:
@@ -129,6 +130,8 @@ def simulate_strategy(key: str, candles: list[Candle], ctx: dict, p: Params) -> 
                 continue
             if not (p.entry_start <= close_t < p.entry_end):
                 continue
+            if d.weekday() in p.skip_weekdays:
+                continue
             if day_trades.get(d, 0) >= p.max_trades_per_day:
                 continue
             if day_pnl.get(d, Decimal(0)) <= -p.max_daily_loss:
@@ -208,6 +211,78 @@ def run(candles: list[Candle], daily: list[Candle], keys: list[str], p: Params) 
     last = candles[-1].start.astimezone(IST).strftime("%d-%b-%Y") if candles else ""
     return {"summary": summary, "trades": all_trades, "from": first, "to": last, "candles": len(candles),
             "sessions": len(dates)}
+
+
+# ---------------------------------------------------------------- compare settings
+def split_date(candles: list[Candle]) -> date | None:
+    """The first session of the second half: trades before it are the 'earlier' half, from it the 'later' half."""
+    dates = sorted({c.start.astimezone(IST).date() for c in candles})
+    return dates[len(dates) // 2] if len(dates) >= 2 else None
+
+
+def compare_variants(base: Params) -> list[tuple[str, Params]]:
+    """Baseline plus one change at a time. A short, fixed list (not every combination) on purpose: the more
+    settings you try on the same history, the more likely one looks good by luck."""
+    from dataclasses import replace
+
+    out = [("Baseline (your settings)", base)]
+
+    def add(label, **kw):
+        v = replace(base, **kw)
+        if v != base:
+            out.append((label, v))
+
+    for sp in (Decimal("8"), Decimal("12"), Decimal("15")):
+        add(f"Stop {sp}%", initial_stop_pct=sp, atr_stop_mult=0)
+    for m in (0, 15, 60):
+        add("Trend filter off" if m == 0 else f"Trend filter {m}m", htf_minutes=m)
+    add("Entries 09:30-14:30 only", entry_start=max(base.entry_start, time(9, 30)),
+        entry_end=min(base.entry_end, time(14, 30)))
+    add("No entries after 13:00", entry_end=min(base.entry_end, time(13, 0)))
+    for n in (1, 2):
+        if n < base.max_trades_per_day:
+            add(f"Max {n} trade{'s' if n > 1 else ''} a day", max_trades_per_day=n)
+    add("Skip Tuesday (NIFTY expiry day)", skip_weekdays=base.skip_weekdays | {1})
+    add("Cooldown 30 min after a loss", cooldown_after_loss_min=max(base.cooldown_after_loss_min, 30))
+    return out
+
+
+def _net(t: dict, extra: Decimal) -> Decimal:
+    return Decimal(t["pnl"]) - Decimal(t.get("charges") or 0) - extra
+
+
+def compare(candles: list[Candle], daily: list[Candle], keys: list[str], base: Params) -> dict:
+    """Run every strategy under each variant; net P&L for the earlier and later half of the period separately.
+
+    Pick settings on the earlier half and check them on the later half without changing anything: a setting
+    that is only good in one half is probably luck."""
+    candles = sorted(candles, key=lambda c: c.start)
+    dates = {c.start.astimezone(IST).date() for c in candles}
+    ctx = {"prev_day": prev_day_map(daily, dates)}
+    cut = split_date(candles)
+    cut_s = cut.isoformat() if cut else "9999-12-31"
+    rows = []
+    for key in keys:
+        base_total = None
+        for label, p in compare_variants(base):
+            trades = simulate_strategy(key, candles, ctx, p)
+            summ = summarize(key, trades, p.extra_cost_per_trade)
+            early = sum((_net(t, p.extra_cost_per_trade) for t in trades if t["entry_time"][:10] < cut_s), Decimal(0))
+            late = sum((_net(t, p.extra_cost_per_trade) for t in trades if t["entry_time"][:10] >= cut_s), Decimal(0))
+            total = early + late
+            if base_total is None:
+                base_total = total
+            rows.append({
+                "strategy": key, "setting": label, "trades": len(trades), "win_rate": summ["win_rate"],
+                "net_early": str(early.quantize(Decimal("1"))), "net_late": str(late.quantize(Decimal("1"))),
+                "net_total": str(total.quantize(Decimal("1"))), "max_drawdown": summ["max_drawdown"],
+                "both_positive": early > 0 and late > 0,
+                "vs_baseline": str((total - base_total).quantize(Decimal("1"))),
+            })
+    first = candles[0].start.astimezone(IST).strftime("%d-%b-%Y") if candles else ""
+    last = candles[-1].start.astimezone(IST).strftime("%d-%b-%Y") if candles else ""
+    return {"rows": rows, "from": first, "to": last, "sessions": len(dates),
+            "split": cut.strftime("%d-%b-%Y") if cut else "", "variants": [v[0] for v in compare_variants(base)]}
 
 
 def fetch_history(source, now: datetime, days: int) -> tuple[list[Candle], list[Candle]]:

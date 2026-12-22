@@ -196,6 +196,26 @@ def test_backtest_page_runs_job_and_exports_csv(tmp_path):
 
         assert "Not started" in unquote(bad.headers["location"])
 
+        r = client.post("/admin/backtest", data={"csrf": csrf, "days": "30", "mode": "compare", "stop_pct": "10",
+                                                 "entry_from": "09:30", "entry_to": "14:30", "max_trades": "3",
+                                                 "skip_tue": "1", "strategy": ["st_int"]}, follow_redirects=False)
+        assert "Compare" in unquote(r.headers["location"])
+        for _ in range(200):
+            if not st.backtest_job["running"]:
+                break
+            time.sleep(0.05)
+        assert st.backtest_job["error"] is None
+        cmp_ = st.db.get_setting("backtest_compare")
+        assert cmp_["entry_from"] == "09:30" and cmp_["skip_tue"] and cmp_["rows"][0]["strategy"] == "st_int"
+        assert st.db.get_setting("backtest_last")["summary"][0]["strategy"] == "macd"  # single result kept
+        page = client.get("/backtest").text
+        assert "Compare settings" in page and "Earlier half" in page
+        c2 = client.get("/backtest_compare.csv")
+        assert c2.status_code == 200 and c2.text.startswith("strategy,setting,trades")
+        bad2 = client.post("/admin/backtest", data={"csrf": csrf, "days": "30", "entry_from": "14:00",
+                                                    "entry_to": "10:00", "strategy": ["macd"]}, follow_redirects=False)
+        assert "entry window" in unquote(bad2.headers["location"])
+
 
 def test_backtest_unavailable_without_kite(tmp_path):
     app = create_app(make_settings(tmp_path), clock=FakeClock(START), feed=ManualFeed(),
@@ -300,3 +320,40 @@ def test_live_htf_variant_matches_backtest_htf_filter():
         b = bt.simulate_strategy(base, candles, ctx, bt.Params(htf_minutes=m))
         strip = lambda ts: [{k: v for k, v in t.items() if k != "strategy"} for t in ts]  # noqa: E731
         assert strip(a) == strip(b) and len(a) > 0
+
+
+def test_skip_tuesday_and_entry_window(monkeypatch):
+    from datetime import time as t
+    tue = datetime(2026, 12, 15, 9, 15, tzinfo=IST)  # Tuesday
+    candles = [Candle(tue + timedelta(minutes=5 * i), 24000, 24003, 23997, 24000) for i in range(75)]
+    states = [0, 1] + [1] * 73
+    monkeypatch.setitem(STRATEGIES, "t", StrategyDef("t", "test", lambda cs, ctx: list(states), 0))
+    assert len(bt.simulate_strategy("t", candles, {}, bt.Params())) == 1
+    assert bt.simulate_strategy("t", candles, {}, bt.Params(skip_weekdays=frozenset({1}))) == []
+    assert bt.simulate_strategy("t", candles, {}, bt.Params(entry_start=t(9, 30))) == []  # signal at 09:25 close
+
+
+def test_compare_variants_change_one_thing_and_split_halves(monkeypatch):
+    base = bt.Params(initial_stop_pct=D("10"), htf_minutes=15, max_trades_per_day=3)
+    labels = [lbl for lbl, _ in bt.compare_variants(base)]
+    assert labels[0].startswith("Baseline") and "Trend filter 15m" not in labels  # same as baseline: skipped
+    assert {"Stop 8%", "Stop 12%", "Trend filter off", "Trend filter 60m", "Max 1 trade a day",
+            "Skip Tuesday (NIFTY expiry day)"} <= set(labels)
+    variants = dict(bt.compare_variants(base))
+    assert variants["Stop 12%"].htf_minutes == 15 and variants["Stop 12%"].initial_stop_pct == D("12")
+
+    day1 = datetime(2026, 12, 14, 9, 15, tzinfo=IST)
+    candles = []
+    for d in range(4):
+        start = day1 + timedelta(days=d)
+        candles += [Candle(start + timedelta(minutes=5 * i), 24000 + 10 * i, 24003 + 10 * i, 23997 + 10 * i,
+                           24000 + 10 * i) for i in range(30)]
+    monkeypatch.setitem(STRATEGIES, "t", StrategyDef("t", "test",
+                        lambda cs, ctx: [1 if c.start.minute == 25 and c.start.hour == 9 else 0 for c in cs], 0))
+    out = bt.compare(candles, [], ["t"], bt.Params(initial_stop_pct=D("10")))
+    assert out["split"] == "16-Dec-2026"
+    base_row = out["rows"][0]
+    assert base_row["setting"].startswith("Baseline") and base_row["trades"] == 4
+    assert D(base_row["net_early"]) > 0 and D(base_row["net_late"]) > 0 and base_row["both_positive"]
+    skip = next(r for r in out["rows"] if r["setting"].startswith("Skip Tuesday"))
+    assert skip["trades"] == 3 and D(skip["vs_baseline"]) < 0

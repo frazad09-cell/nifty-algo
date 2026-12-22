@@ -30,6 +30,7 @@ th { font-size: 12px; opacity: .8; }
 .neg { color: var(--bad); }
 td.live { color: var(--bad); font-weight: 600; }
 tr.attention { background: #c6282822; }
+tr.group-start td { border-top: 2px solid var(--line); }
 .st-OPEN { font-weight: 600; }
 .card { border: 1px solid var(--line); border-radius: 10px; padding: 14px 18px; margin: 0 0 16px; }
 .card.narrow { max-width: 360px; margin: 40px auto; }

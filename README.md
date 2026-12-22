@@ -84,6 +84,13 @@ strategies with the live entry/stop/trailing/target rules. Expired option prices
 premium is modelled (ATM premium × delta × index move, no theta/IV), with an estimated charge per trade. Use it to
 compare strategies, not to predict rupees. All trades can be downloaded as CSV.
 
+**Compare settings** (same page): uses the form as the baseline and changes one thing at a time (stop 8/12/15%,
+trend filter off/15m/60m, entries 09:30-14:30, no entries after 13:00, max 1-2 trades a day, skip Tuesday expiry,
+30-minute cooldown) for every ticked strategy. Net P&L is split into the earlier and later half of the period; pick
+on the earlier half and check the later half unchanged. The list is short on purpose: trying many combinations on the
+same history finds settings that only looked good by luck. Entry hours, max trades a day and "skip Tuesday" can also
+be set for a normal run.
+
 Every position change is one guarded SQL update. After a restart, open positions resume with their saved peak and stop, and a position can never close twice.
 
 ## Run the local demo (no credentials)

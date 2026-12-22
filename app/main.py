@@ -10,6 +10,7 @@ import secrets
 import sqlite3
 import uuid
 from contextlib import asynccontextmanager
+from datetime import time as dt_time
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlparse
@@ -658,6 +659,10 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
         return templates.TemplateResponse(request, "backtest.html", {
             "csrf": sess["csrf"], "mode": settings.trading_mode, "job": st.backtest_job,
             "result": st.db.get_setting("backtest_last"), "strategies": STRATEGIES,
+            "compare": st.db.get_setting("backtest_compare"),
+            "settings_entry_from": settings.entry_start.strftime("%H:%M"),
+            "settings_entry_to": settings.entry_end.strftime("%H:%M"),
+            "settings_max_trades": settings.max_trades_per_day,
             "available": st.signals.source is not None, "msg": request.query_params.get("msg"),
             "settings_cooldown": settings.cooldown_after_loss_min,
             "settings_stop_pct": settings.initial_stop_pct,
@@ -680,6 +685,24 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
             w.writerow({k: t.get(k) for k in cols})
         return Response(buf.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": "attachment; filename=backtest_trades.csv"})
+
+    @app.get("/backtest_compare.csv")
+    async def backtest_compare_csv(request: Request):
+        if session_of(request) is None:
+            return RedirectResponse("/login", status_code=303)
+        import csv
+        import io
+
+        result = S(request).db.get_setting("backtest_compare") or {"rows": []}
+        buf = io.StringIO()
+        cols = ["strategy", "setting", "trades", "win_rate", "net_early", "net_late", "net_total", "max_drawdown",
+                "both_positive", "vs_baseline"]
+        w = csv.DictWriter(buf, fieldnames=cols)
+        w.writeheader()
+        for r in result.get("rows", []):
+            w.writerow({k: r.get(k) for k in cols})
+        return Response(buf.getvalue(), media_type="text/csv",
+                        headers={"Content-Disposition": "attachment; filename=backtest_compare.csv"})
 
     @app.post("/admin/backtest")
     async def start_backtest(request: Request):
@@ -719,6 +742,22 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
                 raise ValueError("extra cost per trade must be 0-1000")
             if not (Decimal("10") <= premium <= Decimal("1000")) or not (Decimal("0.1") <= delta <= Decimal("1")):
                 raise ValueError("premium must be 10-1000 and delta 0.1-1")
+            def hhmm(name, default):
+                raw = (form.get(name) or "").strip()
+                if not raw:
+                    return default
+                hh, mm = raw.split(":")[:2]
+                return dt_time(int(hh), int(mm))
+
+            entry_from = hhmm("entry_from", settings.entry_start)
+            entry_to = hhmm("entry_to", settings.entry_end)
+            if not (dt_time(9, 15) <= entry_from < entry_to <= dt_time(15, 15)):
+                raise ValueError("entry window must be inside 09:15-15:15 and start before it ends")
+            max_trades = int(form.get("max_trades") or settings.max_trades_per_day)
+            if not (1 <= max_trades <= 20):
+                raise ValueError("max trades a day must be 1-20")
+            skip_days = frozenset({1}) if form.get("skip_tue") else frozenset()
+            mode = "compare" if form.get("mode") == "compare" else "single"
             keys = [k for k in form.getlist("strategy") if k in STRATEGIES]
             if not keys:
                 raise ValueError("choose at least one strategy")
@@ -727,12 +766,17 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
         lot = next((i.lot_size for i in st.resolver._instruments), 65) if st.resolver._instruments else 65
         params = bt.Params(
             premium=premium, delta=delta, lot_size=lot, lots=int(st.db.get_setting("lots", settings.lots)),
-            initial_stop_pct=stop_pct, entry_start=settings.entry_start,
-            entry_end=settings.entry_end, square_off=settings.square_off,
-            max_trades_per_day=settings.max_trades_per_day, max_daily_loss=settings.max_daily_loss,
+            initial_stop_pct=stop_pct, entry_start=entry_from,
+            entry_end=entry_to, square_off=settings.square_off,
+            max_trades_per_day=max_trades, max_daily_loss=settings.max_daily_loss,
             extra_cost_per_trade=extra, cooldown_after_loss_min=cooldown,
-            adx_min=adx_min, htf_minutes=htf, atr_stop_mult=atr_mult,
+            adx_min=adx_min, htf_minutes=htf, atr_stop_mult=atr_mult, skip_weekdays=skip_days,
         )
+        setup = {"days": days, "premium": str(premium), "delta": str(delta), "extra": str(extra),
+                 "cooldown": cooldown, "stop_pct": str(stop_pct), "adx_min": adx_min, "htf": htf,
+                 "atr_mult": atr_mult, "lot_size": lot, "lots": params.lots,
+                 "entry_from": entry_from.strftime("%H:%M"), "entry_to": entry_to.strftime("%H:%M"),
+                 "max_trades": max_trades, "skip_tue": bool(skip_days)}
         st.backtest_job.update({"running": True, "started": ist_str(to_iso(st.clock.now())), "error": None})
 
         async def job():
@@ -740,12 +784,14 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
                 candles, daily = await asyncio.to_thread(bt.fetch_history, st.signals.source, st.clock.now(), days)
                 if not candles:
                     raise RuntimeError("Kite returned no candles (is Kite logged in today?)")
-                result = await asyncio.to_thread(bt.run, candles, daily, keys, params)
-                result.update({"days": days, "premium": str(premium), "delta": str(delta), "extra": str(extra), "cooldown": cooldown, "stop_pct": str(stop_pct),
-                               "adx_min": adx_min, "htf": htf, "atr_mult": atr_mult,
-                               "lot_size": lot,
-                               "lots": params.lots, "ran_at": ist_str(to_iso(st.clock.now()))})
-                st.db.set_setting("backtest_last", result)
+                if mode == "compare":
+                    result = await asyncio.to_thread(bt.compare, candles, daily, keys, params)
+                    result.update(setup, ran_at=ist_str(to_iso(st.clock.now())))
+                    st.db.set_setting("backtest_compare", result)
+                else:
+                    result = await asyncio.to_thread(bt.run, candles, daily, keys, params)
+                    result.update(setup, ran_at=ist_str(to_iso(st.clock.now())))
+                    st.db.set_setting("backtest_last", result)
             except Exception as exc:  # noqa: BLE001
                 log.exception("backtest failed")
                 st.backtest_job["error"] = str(exc)
@@ -753,7 +799,8 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
                 st.backtest_job["running"] = False
 
         st.backtest_task = asyncio.create_task(job())
-        return RedirectResponse("/backtest?msg=Backtest started", status_code=303)
+        what = "Compare settings" if mode == "compare" else "Backtest"
+        return RedirectResponse(f"/backtest?msg={what} started", status_code=303)
 
     # ------------------------------------------------------------ Kite daily login
     @app.get("/kite/login")

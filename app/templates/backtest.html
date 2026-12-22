@@ -1,5 +1,33 @@
 {% extends "base.html" %}
-{% block title %}Backtest{% endblock %}
+{% block title %}Backtest{% if compare %}
+<section class="card">
+  <h2>Compare settings</h2>
+  <p class="small">{{ compare.from }} to {{ compare.to }} · {{ compare.sessions }} sessions · earlier half before
+    {{ compare.split }}, later half from {{ compare.split }} · baseline: stop {{ compare.stop_pct }}%{% if compare.htf %} · {{ compare.htf }}m trend{% endif %}{% if compare.atr_mult %} · stop {{ compare.atr_mult }}×ATR{% endif %}{% if compare.adx_min %} · ADX ≥ {{ compare.adx_min }}{% endif %} · entries {{ compare.entry_from }}–{{ compare.entry_to }} · max {{ compare.max_trades }}/day{% if compare.skip_tue %} · no Tuesday{% endif %}{% if compare.cooldown %} · cooldown {{ compare.cooldown }} min{% endif %} · net of charges · run {{ compare.ran_at }}.
+    ✅ = net profit in <b>both</b> halves.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Strategy</th><th>Setting</th><th>Trades</th><th>Win %</th><th>Earlier half</th><th>Later half</th>
+      <th>Total net</th><th>vs baseline</th><th>Max drawdown</th><th>Both halves</th></tr></thead>
+    <tbody>
+    {% for r in compare.rows %}
+      <tr{% if loop.index0 > 0 and compare.rows[loop.index0 - 1].strategy != r.strategy %} class="group-start"{% endif %}>
+        <td>{{ r.strategy if loop.first or compare.rows[loop.index0 - 1].strategy != r.strategy else '' }}</td>
+        <td>{{ r.setting }}</td><td>{{ r.trades }}</td><td>{{ r.win_rate }}</td>
+        <td class="{{ 'pos' if r.net_early|float >= 0 else 'neg' }}">₹{{ r.net_early }}</td>
+        <td class="{{ 'pos' if r.net_late|float >= 0 else 'neg' }}">₹{{ r.net_late }}</td>
+        <td class="{{ 'pos' if r.net_total|float >= 0 else 'neg' }}"><b>₹{{ r.net_total }}</b></td>
+        <td>{{ '' if r.setting.startswith('Baseline') else ('+' if r.vs_baseline|float > 0 else '') ~ '₹' ~ r.vs_baseline }}</td>
+        <td>₹{{ r.max_drawdown }}</td><td>{{ '✅' if r.both_positive else '' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p><a href="/backtest_compare.csv">Download this table (CSV)</a></p>
+</section>
+{% endif %}
+{% endblock %}
 {% block content %}
 {% if job.running %}<meta http-equiv="refresh" content="5">{% endif %}
 {% if msg %}<p class="msg">{{ msg }}</p>{% endif %}
@@ -9,7 +37,7 @@
   <p class="small">Uses historical NIFTY 50 5-minute candles from Kite. Kite does not keep prices of expired option
     contracts, so the option premium is <b>modelled</b>: an ATM option starting at the premium below, moving by
     delta × the NIFTY move (no time decay or volatility change). The trade rules are the live ones: 3% stop on
-    premium, ₹500/₹1,000/₹1,500 trailing floors, ₹2,000 target, entry window, 15:15 square-off and per-strategy daily
+    premium (or the % you choose), ₹500/₹1,000/₹1,500 trailing floors, ₹2,000 target, entry window, 15:15 square-off and per-strategy daily
     limits. Entry is the next candle's open; within a candle the adverse move is checked first. Net P&amp;L subtracts
     the Zerodha charges computed for each trade (brokerage, STT, exchange, SEBI, stamp duty, GST) and any extra
     slippage amount you enter. Real option buying also loses to time decay and volatility changes, which this
@@ -37,6 +65,12 @@
     <label>Trade only with the higher-timeframe trend (close vs EMA20) <select name="htf"><option value="0">Off</option><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">60 minutes</option></select></label>
     <label>ATR stop: initial stop = N x ATR(14) of 5m NIFTY, instead of the fixed % (try 1, 1.5, 2) <input type="number" name="atr_mult" value="0" min="0" max="5" step="0.5"></label>
     </fieldset>
+    <fieldset><legend>Trading hours and limits</legend>
+    <label>New entries from <input type="time" name="entry_from" value="{{ settings_entry_from }}" min="09:15" max="15:15"></label>
+    <label>New entries until <input type="time" name="entry_to" value="{{ settings_entry_to }}" min="09:15" max="15:15"></label>
+    <label>Max trades a day per strategy <input type="number" name="max_trades" value="{{ settings_max_trades }}" min="1" max="20" step="1"></label>
+    <label><input type="checkbox" name="skip_tue" value="1"> No new entries on Tuesday (NIFTY weekly expiry day)</label>
+    </fieldset>
     <label>Cooldown after a losing trade (minutes, same strategy; 0 = off) <input type="number" name="cooldown" value="{{ settings_cooldown }}" min="0" max="120" step="5"></label>
     <label>Extra cost per trade for slippage (₹, added on top of the computed charges) <input type="number" name="extra" value="0" min="0" max="1000" step="5"></label>
     <fieldset><legend>Strategies</legend>
@@ -44,7 +78,13 @@
         <label><input type="checkbox" name="strategy" value="{{ key }}" checked> <b>{{ key }}</b> — {{ sd.title }}</label>
       {% endfor %}
     </fieldset>
-    <button type="submit" {{ 'disabled' if not available }}>Run backtest</button>
+    <button type="submit" name="mode" value="single" {{ 'disabled' if not available }}>Run backtest</button>
+    <button type="submit" name="mode" value="compare" {{ 'disabled' if not available }}>Compare settings</button>
+    <p class="small"><b>Compare settings</b> runs the settings above as the baseline, then changes one thing at a time
+      (stop 8/12/15%, trend filter off/15m/60m, entry hours, max trades a day, skip Tuesday, 30-min cooldown) for every
+      ticked strategy, and splits net P&amp;L into the earlier and later half of the period. Choose with the earlier
+      half, then check the later half without changing anything; a setting that wins in only one half is probably
+      luck. Wider stops look better here than in real trading, because time decay is not modelled.</p>
   </form>
   {% endif %}
   {% if job.error %}<p class="error">Last run failed: {{ job.error }}</p>{% endif %}
@@ -76,6 +116,34 @@
   </table>
   </div>
   <p><a href="/backtest.csv">Download all {{ result.trades|length }} trades (CSV)</a></p>
+</section>
+{% endif %}
+{% if compare %}
+<section class="card">
+  <h2>Compare settings</h2>
+  <p class="small">{{ compare.from }} to {{ compare.to }} · {{ compare.sessions }} sessions · earlier half before
+    {{ compare.split }}, later half from {{ compare.split }} · baseline: stop {{ compare.stop_pct }}%{% if compare.htf %} · {{ compare.htf }}m trend{% endif %}{% if compare.atr_mult %} · stop {{ compare.atr_mult }}×ATR{% endif %}{% if compare.adx_min %} · ADX ≥ {{ compare.adx_min }}{% endif %} · entries {{ compare.entry_from }}–{{ compare.entry_to }} · max {{ compare.max_trades }}/day{% if compare.skip_tue %} · no Tuesday{% endif %}{% if compare.cooldown %} · cooldown {{ compare.cooldown }} min{% endif %} · net of charges · run {{ compare.ran_at }}.
+    ✅ = net profit in <b>both</b> halves.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Strategy</th><th>Setting</th><th>Trades</th><th>Win %</th><th>Earlier half</th><th>Later half</th>
+      <th>Total net</th><th>vs baseline</th><th>Max drawdown</th><th>Both halves</th></tr></thead>
+    <tbody>
+    {% for r in compare.rows %}
+      <tr{% if loop.index0 > 0 and compare.rows[loop.index0 - 1].strategy != r.strategy %} class="group-start"{% endif %}>
+        <td>{{ r.strategy if loop.first or compare.rows[loop.index0 - 1].strategy != r.strategy else '' }}</td>
+        <td>{{ r.setting }}</td><td>{{ r.trades }}</td><td>{{ r.win_rate }}</td>
+        <td class="{{ 'pos' if r.net_early|float >= 0 else 'neg' }}">₹{{ r.net_early }}</td>
+        <td class="{{ 'pos' if r.net_late|float >= 0 else 'neg' }}">₹{{ r.net_late }}</td>
+        <td class="{{ 'pos' if r.net_total|float >= 0 else 'neg' }}"><b>₹{{ r.net_total }}</b></td>
+        <td>{{ '' if r.setting.startswith('Baseline') else ('+' if r.vs_baseline|float > 0 else '') ~ '₹' ~ r.vs_baseline }}</td>
+        <td>₹{{ r.max_drawdown }}</td><td>{{ '✅' if r.both_positive else '' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p><a href="/backtest_compare.csv">Download this table (CSV)</a></p>
 </section>
 {% endif %}
 {% endblock %}
