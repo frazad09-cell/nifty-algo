@@ -3,7 +3,7 @@
 <section class="card">
   <h2>Compare settings</h2>
   <p class="small">{{ compare.from }} to {{ compare.to }} · {{ compare.sessions }} sessions · earlier half before
-    {{ compare.split }}, later half from {{ compare.split }} · baseline: stop {{ compare.stop_pct }}%{% if compare.htf %} · {{ compare.htf }}m trend{% endif %}{% if compare.atr_mult %} · stop {{ compare.atr_mult }}×ATR{% endif %}{% if compare.adx_min %} · ADX ≥ {{ compare.adx_min }}{% endif %} · entries {{ compare.entry_from }}–{{ compare.entry_to }} · max {{ compare.max_trades }}/day{% if compare.skip_tue %} · no Tuesday{% endif %}{% if compare.cooldown %} · cooldown {{ compare.cooldown }} min{% endif %} · net of charges · run {{ compare.ran_at }}.
+    {{ compare.split }}, later half from {{ compare.split }} · baseline: stop {{ compare.stop_pct }}%{% if compare.htf %} · {{ compare.htf }}m trend{% endif %}{% if compare.atr_mult %} · stop {{ compare.atr_mult }}×ATR{% endif %}{% if compare.adx_min %} · ADX ≥ {{ compare.adx_min }}{% endif %} · entries {{ compare.entry_from }}–{{ compare.entry_to }} · max {{ compare.max_trades }}/day{% if compare.skip_tue %} · no Tuesday{% endif %}{% if compare.cooldown %} · cooldown {{ compare.cooldown }} min{% endif %}{% if compare.theta and compare.theta|float > 0 %} · time decay ₹{{ compare.theta }}/hour{% else %} · no time decay{% endif %} · net of charges · run {{ compare.ran_at }}.
     ✅ = net profit in <b>both</b> halves.</p>
   <div class="scroll">
   <table>
@@ -36,7 +36,7 @@
   <h2>Backtest internal strategies</h2>
   <p class="small">Uses historical NIFTY 50 5-minute candles from Kite. Kite does not keep prices of expired option
     contracts, so the option premium is <b>modelled</b>: an ATM option starting at the premium below, moving by
-    delta × the NIFTY move (no time decay or volatility change). The trade rules are the live ones: 3% stop on
+    delta × the NIFTY move (no volatility change; time decay only if you set it below). The trade rules are the live ones: 3% stop on
     premium (or the % you choose), ₹500/₹1,000/₹1,500 trailing floors, ₹2,000 target, entry window, 15:15 square-off and per-strategy daily
     limits. Entry is the next candle's open; within a candle the adverse move is checked first. Net P&amp;L subtracts
     the Zerodha charges computed for each trade (brokerage, STT, exchange, SEBI, stamp duty, GST) and any extra
@@ -58,6 +58,7 @@
         <option value="180">Last 180 days</option>
       </select></label>
     <label>Assumed ATM premium at entry (₹) <input type="number" name="premium" value="120" min="10" max="1000" step="1"></label>
+    <label>Time decay: premium lost per hour held (₹ per unit; 0 = ignored; a weekly ATM option loses roughly ₹10–15 a day, i.e. try 2) <input type="number" name="theta" value="0" min="0" max="20" step="0.5"></label>
     <label>Assumed option delta <input type="number" name="delta" value="0.5" min="0.1" max="1" step="0.05"></label>
     <label>Initial stop-loss (% of entry premium; the app uses {{ settings_stop_pct }}%) <input type="number" name="stop_pct" value="{{ settings_stop_pct }}" min="1" max="30" step="0.5"></label>
     <fieldset><legend>Filters to test (0 / Off = not used)</legend>
@@ -81,10 +82,11 @@
     <button type="submit" name="mode" value="single" {{ 'disabled' if not available }}>Run backtest</button>
     <button type="submit" name="mode" value="compare" {{ 'disabled' if not available }}>Compare settings</button>
     <p class="small"><b>Compare settings</b> runs the settings above as the baseline, then changes one thing at a time
-      (stop 8/12/15%, trend filter off/15m/60m, entry hours, max trades a day, skip Tuesday, 30-min cooldown) for every
+      (stop 8/12/15/20%, trend filter off/15m/60m, entry hours, max trades a day, skip Tuesday, break-even stop from ₹700/₹800
+      profit instead of ₹500, 30-min cooldown) for every
       ticked strategy, and splits net P&amp;L into the earlier and later half of the period. Choose with the earlier
       half, then check the later half without changing anything; a setting that wins in only one half is probably
-      luck. Wider stops look better here than in real trading, because time decay is not modelled.</p>
+      luck. Wider stops look better than in real trading unless you set a time decay.</p>
   </form>
   {% endif %}
   {% if job.error %}<p class="error">Last run failed: {{ job.error }}</p>{% endif %}
@@ -94,7 +96,7 @@
 <section class="card">
   <h2>Results</h2>
   <p class="small">{{ result.from }} to {{ result.to }} · {{ result.sessions }} sessions · {{ result.candles }} candles ·
-    premium ₹{{ result.premium }} · delta {{ result.delta }} · {% if result.extra is defined %}charges computed per trade{% if result.extra|float > 0 %} + ₹{{ result.extra }} slippage{% endif %}{% else %}charges ₹{{ result.cost or 0 }}/trade{% endif %} {% if result.stop_pct %}· stop {{ result.stop_pct }}% {% endif %}{% if result.adx_min %}· ADX ≥ {{ result.adx_min }} {% endif %}{% if result.htf %}· with {{ result.htf }}m trend {% endif %}{% if result.atr_mult %}· stop {{ result.atr_mult }}×ATR {% endif %}{% if result.cooldown %}· cooldown {{ result.cooldown }} min after a loss {% endif %}· quantity {{ result.lot_size * result.lots }} · run {{ result.ran_at }}</p>
+    premium ₹{{ result.premium }} · delta {{ result.delta }} · {% if result.extra is defined %}charges computed per trade{% if result.extra|float > 0 %} + ₹{{ result.extra }} slippage{% endif %}{% else %}charges ₹{{ result.cost or 0 }}/trade{% endif %} {% if result.stop_pct %}· stop {{ result.stop_pct }}% {% endif %}{% if result.adx_min %}· ADX ≥ {{ result.adx_min }} {% endif %}{% if result.htf %}· with {{ result.htf }}m trend {% endif %}{% if result.atr_mult %}· stop {{ result.atr_mult }}×ATR {% endif %}{% if result.cooldown %}· cooldown {{ result.cooldown }} min after a loss {% endif %}{% if result.theta and result.theta|float > 0 %}· time decay ₹{{ result.theta }}/hour {% endif %}· quantity {{ result.lot_size * result.lots }} · run {{ result.ran_at }}</p>
   <div class="scroll">
   <table>
     <thead><tr><th>Strategy</th><th>Trades</th><th>Win %</th><th>Wins / losses</th><th>Targets</th><th>Stops</th>
@@ -122,7 +124,7 @@
 <section class="card">
   <h2>Compare settings</h2>
   <p class="small">{{ compare.from }} to {{ compare.to }} · {{ compare.sessions }} sessions · earlier half before
-    {{ compare.split }}, later half from {{ compare.split }} · baseline: stop {{ compare.stop_pct }}%{% if compare.htf %} · {{ compare.htf }}m trend{% endif %}{% if compare.atr_mult %} · stop {{ compare.atr_mult }}×ATR{% endif %}{% if compare.adx_min %} · ADX ≥ {{ compare.adx_min }}{% endif %} · entries {{ compare.entry_from }}–{{ compare.entry_to }} · max {{ compare.max_trades }}/day{% if compare.skip_tue %} · no Tuesday{% endif %}{% if compare.cooldown %} · cooldown {{ compare.cooldown }} min{% endif %} · net of charges · run {{ compare.ran_at }}.
+    {{ compare.split }}, later half from {{ compare.split }} · baseline: stop {{ compare.stop_pct }}%{% if compare.htf %} · {{ compare.htf }}m trend{% endif %}{% if compare.atr_mult %} · stop {{ compare.atr_mult }}×ATR{% endif %}{% if compare.adx_min %} · ADX ≥ {{ compare.adx_min }}{% endif %} · entries {{ compare.entry_from }}–{{ compare.entry_to }} · max {{ compare.max_trades }}/day{% if compare.skip_tue %} · no Tuesday{% endif %}{% if compare.cooldown %} · cooldown {{ compare.cooldown }} min{% endif %}{% if compare.theta and compare.theta|float > 0 %} · time decay ₹{{ compare.theta }}/hour{% else %} · no time decay{% endif %} · net of charges · run {{ compare.ran_at }}.
     ✅ = net profit in <b>both</b> halves.</p>
   <div class="scroll">
   <table>

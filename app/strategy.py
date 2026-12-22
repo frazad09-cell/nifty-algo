@@ -29,6 +29,11 @@ TIERS: tuple[tuple[Decimal, Decimal, Decimal], ...] = (
     (Decimal("1500"), Decimal("1000"), Decimal("2000")),
 )
 
+def tiers_with_breakeven_at(amount: Decimal) -> tuple[tuple[Decimal, Decimal, Decimal], ...]:
+    """The standard tiers, but the stop moves to break-even (floor Rs 0) only once peak P&L reaches `amount`."""
+    return ((amount, Decimal("0"), Decimal("1500")),) + TIERS[1:]
+
+
 EXIT_TARGET = "TARGET"
 EXIT_STOP = "STOP_LOSS"
 
@@ -80,9 +85,10 @@ class Evaluation:
 
 
 def evaluate(
-    state: TrailState, entry: Decimal, quantity: int, ltp: Decimal, tick: Decimal
+    state: TrailState, entry: Decimal, quantity: int, ltp: Decimal, tick: Decimal,
+    tiers: tuple[tuple[Decimal, Decimal, Decimal], ...] = TIERS,
 ) -> Evaluation:
-    """Apply one fresh LTP observation."""
+    """Apply one fresh LTP observation. `tiers` is only changed by the backtest to try other trailing steps."""
     pnl = gross_pnl(entry, ltp, quantity)
     peak = max(state.peak_pnl, pnl)
     new = replace(state, peak_pnl=peak)
@@ -92,7 +98,7 @@ def evaluate(
 
     floor = state.stop_floor
     target = state.display_target
-    for threshold, tier_floor, tier_target in TIERS:
+    for threshold, tier_floor, tier_target in tiers:
         if peak >= threshold:
             if floor is None or tier_floor > floor:
                 floor = tier_floor

@@ -738,6 +738,9 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
             atr_mult = float(form.get("atr_mult") or "0")
             if not (0 <= atr_mult <= 5):
                 raise ValueError("ATR stop multiple must be 0-5")
+            theta = Decimal(str(form.get("theta") or "0"))
+            if not (Decimal("0") <= theta <= Decimal("20")):
+                raise ValueError("time decay must be 0-20 per hour")
             extra = Decimal(str(form.get("extra") or "0"))
             if not (Decimal("0") <= extra <= Decimal("1000")):
                 raise ValueError("extra cost per trade must be 0-1000")
@@ -772,12 +775,13 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
             max_trades_per_day=max_trades, max_daily_loss=settings.max_daily_loss,
             extra_cost_per_trade=extra, cooldown_after_loss_min=cooldown,
             adx_min=adx_min, htf_minutes=htf, atr_stop_mult=atr_mult, skip_weekdays=skip_days,
+            theta_per_hour=theta,
         )
         setup = {"days": days, "premium": str(premium), "delta": str(delta), "extra": str(extra),
                  "cooldown": cooldown, "stop_pct": str(stop_pct), "adx_min": adx_min, "htf": htf,
                  "atr_mult": atr_mult, "lot_size": lot, "lots": params.lots,
                  "entry_from": entry_from.strftime("%H:%M"), "entry_to": entry_to.strftime("%H:%M"),
-                 "max_trades": max_trades, "skip_tue": bool(skip_days)}
+                 "max_trades": max_trades, "skip_tue": bool(skip_days), "theta": str(theta)}
         st.backtest_job.update({"running": True, "started": ist_str(to_iso(st.clock.now())), "error": None})
 
         async def job():

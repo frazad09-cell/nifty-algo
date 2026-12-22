@@ -198,7 +198,8 @@ def test_backtest_page_runs_job_and_exports_csv(tmp_path):
 
         r = client.post("/admin/backtest", data={"csrf": csrf, "days": "30", "mode": "compare", "stop_pct": "10",
                                                  "entry_from": "09:30", "entry_to": "14:30", "max_trades": "3",
-                                                 "skip_tue": "1", "strategy": ["st_int"]}, follow_redirects=False)
+                                                 "skip_tue": "1", "theta": "2", "strategy": ["st_int"]},
+                        follow_redirects=False)
         assert "Compare" in unquote(r.headers["location"])
         for _ in range(200):
             if not st.backtest_job["running"]:
@@ -206,7 +207,7 @@ def test_backtest_page_runs_job_and_exports_csv(tmp_path):
             time.sleep(0.05)
         assert st.backtest_job["error"] is None
         cmp_ = st.db.get_setting("backtest_compare")
-        assert cmp_["entry_from"] == "09:30" and cmp_["skip_tue"] and cmp_["rows"][0]["strategy"] == "st_int"
+        assert cmp_["theta"] == "2" and cmp_["entry_from"] == "09:30" and cmp_["skip_tue"] and cmp_["rows"][0]["strategy"] == "st_int"
         assert st.db.get_setting("backtest_last")["summary"][0]["strategy"] == "macd"  # single result kept
         page = client.get("/backtest").text
         assert "Compare settings" in page and "Earlier half" in page
@@ -357,3 +358,38 @@ def test_compare_variants_change_one_thing_and_split_halves(monkeypatch):
     assert D(base_row["net_early"]) > 0 and D(base_row["net_late"]) > 0 and base_row["both_positive"]
     skip = next(r for r in out["rows"] if r["setting"].startswith("Skip Tuesday"))
     assert skip["trades"] == 3 and D(skip["vs_baseline"]) < 0
+
+
+def _flat_day_long(monkeypatch, n=75):
+    t0 = datetime(2026, 12, 14, 9, 15, tzinfo=IST)  # Monday
+    candles = [Candle(t0 + timedelta(minutes=5 * i), 24000, 24000.5, 23999.5, 24000) for i in range(n)]
+    states = [0, 1] + [1] * (n - 2)
+    monkeypatch.setitem(STRATEGIES, "t", StrategyDef("t", "test", lambda cs, ctx: list(states), 0))
+    return candles
+
+
+def test_time_decay_bleeds_a_flat_trade_into_the_stop(monkeypatch):
+    candles = _flat_day_long(monkeypatch)
+    flat = bt.simulate_strategy("t", candles, {}, bt.Params(initial_stop_pct=D("10")))
+    assert flat[0]["reason"] == "SQUARE_OFF" and D(flat[0]["pnl"]) == 0  # no decay: held all day at entry price
+    decayed = bt.simulate_strategy("t", candles, {}, bt.Params(initial_stop_pct=D("10"), theta_per_hour=D("3")))
+    assert decayed[0]["reason"] == "STOP_LOSS"  # 12 points of a 120 premium decay in ~4 hours
+    hours = (datetime.strptime(decayed[0]["exit_time"], "%Y-%m-%d %H:%M")
+             - datetime.strptime(decayed[0]["entry_time"], "%Y-%m-%d %H:%M")).total_seconds() / 3600
+    assert 3.5 <= hours <= 4.3
+    small = bt.simulate_strategy("t", candles, {}, bt.Params(initial_stop_pct=D("10"), theta_per_hour=D("1")))
+    assert small[0]["reason"] == "SQUARE_OFF" and D(small[0]["pnl"]) < 0
+
+
+def test_breakeven_from_a_higher_profit():
+    from app import strategy as rules
+    tiers = rules.tiers_with_breakeven_at(D("800"))
+    st = rules.initial_state(D("120"), D("0.05"), D("10"))
+    ev = rules.evaluate(st, D("120"), 65, D("129"), D("0.05"), tiers)  # +585: below 800, stop unchanged
+    assert ev.state.stop_floor is None
+    ev2 = rules.evaluate(st, D("120"), 65, D("129"), D("0.05"))  # live rule: break-even at 500
+    assert ev2.state.stop_floor == 0
+    ev3 = rules.evaluate(ev.state, D("120"), 65, D("133"), D("0.05"), tiers)  # +845
+    assert ev3.state.stop_floor == 0 and ev3.state.stop_price == D("120")
+    labels = [lbl for lbl, _ in bt.compare_variants(bt.Params(initial_stop_pct=D("10")))]
+    assert "Stop 20%" in labels and "Break-even stop from Rs 700 profit" in labels

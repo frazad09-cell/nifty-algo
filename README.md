@@ -88,7 +88,11 @@ compare strategies, not to predict rupees. All trades can be downloaded as CSV.
 `magicwave` (10:40 candle breakout + EMA21 + Supertrend) and `fvg` (fair value gap retest, score >= 3). Entries follow
 the scripts; exits are this app's rules. They are added switched off; enable one in Settings only after a backtest.
 
-**Compare settings** (same page): uses the form as the baseline and changes one thing at a time (stop 8/12/15%,
+**Time decay** (backtest option): premium lost per hour held, so wider stops are not flattered. A weekly ATM NIFTY
+option loses very roughly Rs 10-15 a day; 2 per hour is a reasonable test value.
+
+**Compare settings** (same page): uses the form as the baseline and changes one thing at a time (stop 8/12/15/20%,
+break-even stop from Rs 700/800 profit,
 trend filter off/15m/60m, entries 09:30-14:30, no entries after 13:00, max 1-2 trades a day, skip Tuesday expiry,
 30-minute cooldown) for every ticked strategy. Net P&L is split into the earlier and later half of the period; pick
 on the earlier half and check the later half unchanged. The list is short on purpose: trying many combinations on the

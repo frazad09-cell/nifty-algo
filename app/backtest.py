@@ -44,6 +44,8 @@ class Params:
     adx_min: float = 0  # enter only when ADX(14) on 5m candles is at least this (skips sideways markets)
     htf_minutes: int = 0  # enter only in the direction of the 15/30/60-minute trend (close vs EMA20)
     atr_stop_mult: float = 0  # initial stop = this x ATR(14) of 5m candles in index points, via delta
+    theta_per_hour: Decimal = Decimal("0")  # premium lost per hour held (time decay), Rs per unit; 0 = ignored
+    breakeven_at: Decimal = Decimal("500")  # peak P&L at which the stop moves to break-even (live rule: 500)
     skip_weekdays: frozenset = frozenset()  # no new entries on these weekdays (0=Mon ... 1=Tue = NIFTY expiry)
 
     @property
@@ -68,6 +70,14 @@ def _round(p: Decimal, tick: Decimal) -> Decimal:
 OPEN_T = time(9, 15)
 
 
+def _decay(p: Params, entry_time: datetime, at: datetime) -> Decimal:
+    """Time decay since entry, in premium points (linear within the day; positions never stay overnight)."""
+    if not p.theta_per_hour:
+        return Decimal(0)
+    hours = Decimal(str(max((at - entry_time).total_seconds(), 0) / 3600))
+    return p.theta_per_hour * hours
+
+
 def simulate_strategy(key: str, candles: list[Candle], ctx: dict, p: Params) -> list[dict]:
     sd = STRATEGIES[key]
     states = sd.fn(candles, ctx)
@@ -84,6 +94,7 @@ def simulate_strategy(key: str, candles: list[Candle], ctx: dict, p: Params) -> 
     cool_until: datetime | None = None
     qty = p.qty
     target_px_offset = rules.FINAL_TARGET / qty
+    tiers = rules.TIERS if p.breakeven_at == Decimal("500") else rules.tiers_with_breakeven_at(p.breakeven_at)
 
     for i, c in enumerate(candles):
         start = c.start.astimezone(IST)
@@ -98,9 +109,10 @@ def simulate_strategy(key: str, candles: list[Candle], ctx: dict, p: Params) -> 
                 points.insert(0, ("open", c.open))
             for kind, idx_px in points:
                 move = Decimal(str(idx_px)) - pos["entry_idx"]
-                prem = _round(pos["entry_prem"] + direction * p.delta * move, p.tick)
+                decay = _decay(p, pos["entry_time"], start if kind == "open" else start + FIVE)
+                prem = _round(pos["entry_prem"] + direction * p.delta * move - decay, p.tick)
                 prem = max(prem, p.tick)
-                ev = rules.evaluate(pos["state"], pos["entry_prem"], qty, prem, p.tick)
+                ev = rules.evaluate(pos["state"], pos["entry_prem"], qty, prem, p.tick, tiers)
                 pos["state"] = ev.state
                 if ev.exit_reason:
                     if kind == "open":
@@ -117,7 +129,8 @@ def simulate_strategy(key: str, candles: list[Candle], ctx: dict, p: Params) -> 
                     break
             if pos is not None and close_t >= p.square_off:
                 move = Decimal(str(c.close)) - pos["entry_idx"]
-                prem = max(_round(pos["entry_prem"] + direction * p.delta * move, p.tick), p.tick)
+                decay = _decay(p, pos["entry_time"], start + FIVE)
+                prem = max(_round(pos["entry_prem"] + direction * p.delta * move - decay, p.tick), p.tick)
                 _close(trades, pos, key, start + FIVE, prem, "SQUARE_OFF", qty, day_pnl)
                 pos = None
 
@@ -232,7 +245,7 @@ def compare_variants(base: Params) -> list[tuple[str, Params]]:
         if v != base:
             out.append((label, v))
 
-    for sp in (Decimal("8"), Decimal("12"), Decimal("15")):
+    for sp in (Decimal("8"), Decimal("12"), Decimal("15"), Decimal("20")):
         add(f"Stop {sp}%", initial_stop_pct=sp, atr_stop_mult=0)
     for m in (0, 15, 60):
         add("Trend filter off" if m == 0 else f"Trend filter {m}m", htf_minutes=m)
@@ -243,6 +256,8 @@ def compare_variants(base: Params) -> list[tuple[str, Params]]:
         if n < base.max_trades_per_day:
             add(f"Max {n} trade{'s' if n > 1 else ''} a day", max_trades_per_day=n)
     add("Skip Tuesday (NIFTY expiry day)", skip_weekdays=base.skip_weekdays | {1})
+    for be in (Decimal("700"), Decimal("800")):
+        add(f"Break-even stop from Rs {be} profit", breakeven_at=be)
     add("Cooldown 30 min after a loss", cooldown_after_loss_min=max(base.cooldown_after_loss_min, 30))
     return out
 
