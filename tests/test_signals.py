@@ -101,7 +101,53 @@ def test_cpr_camarilla_fib_long_and_short():
 
 def test_registry_has_all_internal_strategies():
     assert set(STRATEGIES) == {"macd", "bollinger", "cpr", "go1_int", "st_int", "orb_int", "cpr_pdh",
-                               "bollinger_htf15", "cpr_htf15", "go1_htf15", "st_htf60"}
+                               "bollinger_htf15", "cpr_htf15", "go1_htf15", "st_htf60",
+                               "bbkc_sqz", "magicwave", "fvg"}
+    assert not any(STRATEGIES[k].paper_default for k in ("bbkc_sqz", "magicwave", "fvg"))
+
+
+def _day(rows):
+    """rows of (open, high, low, close) from 09:15 on DAY."""
+    t0 = DAY.replace(hour=9, minute=15)
+    return [Candle(t0 + timedelta(minutes=5 * i), o, h, lo, c) for i, (o, h, lo, c) in enumerate(rows)]
+
+
+def test_bbkc_squeeze_fires_up_after_quiet_market():
+    from app.signals.strategies import bb_kc_squeeze
+    rows = [(24000, 24001.5, 23998.5, 24000 + (0.5 if i % 2 else -0.5)) for i in range(70)]
+    rows.append((24000, 24042, 23999, 24040))  # 15:05 candle: inside the 09:30-15:10 window
+    out = bb_kc_squeeze(_day(rows), {})
+    assert out[-1] == 1 and set(out[:-1]) == {0}
+
+
+def test_magic_wave_breaks_the_1040_candle_with_trend():
+    from app.signals.strategies import magic_wave
+    rows = []
+    px = 24000.0
+    for _ in range(60):
+        o, px = px, px + 40
+        rows.append((o, px + 1, o - 1, px))
+    out = magic_wave(_day(rows), {})
+    tc = 17  # 09:15 + 17 x 5 min = 10:40
+    assert set(out[: tc + 1]) == {0} and out[tc + 1] == 1
+    flat = [(24000, 24010, 23999, 24000)] * 60  # 10:40 range ok but no breakout
+    assert set(magic_wave(_day(flat), {})) == {0}
+    tiny = [(o, h, lo, c) if i != tc else (c, c + 1, c - 1, c) for i, (o, h, lo, c) in enumerate(rows)]
+    assert set(magic_wave(_day(tiny), {})) == {0}  # time candle range below 0.12%: no trades that day
+
+
+def test_fvg_bearish_gap_gives_pe_only_inside_session():
+    from app.signals.strategies import fvg_retest
+    rows = []
+    px = 24000.0
+    for _ in range(40):  # red candles stepping down 30 points: each leaves a bearish gap
+        c = px - 30
+        rows.append((c + 10, c + 11, c - 1, c))
+        px = c
+    out = fvg_retest(_day(rows), {})
+    assert -1 in out and 1 not in out
+    assert set(out[:3]) == {0}  # before 09:30 nothing
+
 
 
 def test_htf_variant_fires_only_on_fresh_signal_with_trend():

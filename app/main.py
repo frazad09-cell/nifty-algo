@@ -145,7 +145,8 @@ class AppState:
                 continue  # offered once; if the owner removed it, keep it removed
             seeded.add(key)
             if key not in names:
-                inds.append({"name": key, "internal": key, "enabled": not s.is_live, "chartink": False,
+                inds.append({"name": key, "internal": key,
+                             "enabled": not s.is_live and STRATEGIES[key].paper_default, "chartink": False,
                              "tradingview": False, "sides": ["C", "P"], "chartink_scan_name": "",
                              "chartink_symbol": ""})
                 added = True

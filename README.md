@@ -84,6 +84,10 @@ strategies with the live entry/stop/trailing/target rules. Expired option prices
 premium is modelled (ATM premium × delta × index move, no theta/IV), with an estimated charge per trade. Use it to
 compare strategies, not to predict rupees. All trades can be downloaded as CSV.
 
+**TradingView ports (off until backtested):** `bbkc_sqz` (Bollinger-Keltner squeeze fire + EMA21 + Supertrend),
+`magicwave` (10:40 candle breakout + EMA21 + Supertrend) and `fvg` (fair value gap retest, score >= 3). Entries follow
+the scripts; exits are this app's rules. They are added switched off; enable one in Settings only after a backtest.
+
 **Compare settings** (same page): uses the form as the baseline and changes one thing at a time (stop 8/12/15%,
 trend filter off/15m/60m, entries 09:30-14:30, no entries after 13:00, max 1-2 trades a day, skip Tuesday expiry,
 30-minute cooldown) for every ticked strategy. Net P&L is split into the earlier and later half of the period; pick

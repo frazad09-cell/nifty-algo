@@ -199,6 +199,129 @@ def narrow_cpr_breakout(candles: list[Candle], ctx: Context, narrow_ratio: float
     return out
 
 
+# ---------------------------------------------------------------- ported from the owner's TradingView scripts
+# Signals only: entries follow the script, exits are this app's rules (stop %, trailing floors, target,
+# square-off), so they can be compared fairly with the other strategies. Time checks use the candle's start
+# time, like Pine's `time`. Pine's supertrend direction is -1 for an uptrend; ind.supertrend uses +1.
+
+def _hhmm(c: Candle) -> int:
+    t = c.start.astimezone(IST)
+    return t.hour * 100 + t.minute
+
+
+def _pop_std(values: list[float], window: int) -> list[float | None]:
+    out: list[float | None] = []
+    for i in range(len(values)):
+        if i + 1 < window:
+            out.append(None)
+            continue
+        w = values[i + 1 - window: i + 1]
+        m = sum(w) / window
+        out.append((sum((x - m) ** 2 for x in w) / window) ** 0.5)
+    return out
+
+
+def bb_kc_squeeze(candles: list[Candle], ctx: Context, length: int = 20, bb_mult: float = 2.0,
+                  kc_mult: float = 1.5, start: int = 930, end: int = 1510) -> list[int]:
+    """'BB-KC Squeeze v2': Bollinger(20,2) inside Keltner(EMA20 +/- 1.5 x ATR20) on the previous candle and not
+    on this one (squeeze fires); +1 if close > BB middle, close > EMA21 and Supertrend(10,3) up; -1 mirrored."""
+    close = [c.close for c in candles]
+    hi, lo = [c.high for c in candles], [c.low for c in candles]
+    mid = ind.rolling_mean(close, length)
+    sd = _pop_std(close, length)  # Pine ta.bb uses the population standard deviation
+    kc_mid, kc_rng = ind.ema(close, length), ind.atr(hi, lo, close, length)
+    e21 = ind.ema(close, 21)
+    _, st = ind.supertrend(hi, lo, close, 10, 3.0)
+    on: list[bool] = []
+    for i in range(len(close)):
+        if mid[i] is None:
+            on.append(False)
+            continue
+        bu, bl = mid[i] + bb_mult * sd[i], mid[i] - bb_mult * sd[i]
+        ku, kl = kc_mid[i] + kc_mult * kc_rng[i], kc_mid[i] - kc_mult * kc_rng[i]
+        on.append(bu < ku and bl > kl)
+    out = [0]
+    for i in range(1, len(close)):
+        sig = 0
+        if on[i - 1] and not on[i] and mid[i] is not None and start <= _hhmm(candles[i]) < end:
+            if close[i] > mid[i] and close[i] > e21[i] and st[i] == 1:
+                sig = 1
+            elif close[i] < mid[i] and close[i] < e21[i] and st[i] == -1:
+                sig = -1
+        out.append(sig)
+    return out
+
+
+def magic_wave(candles: list[Candle], ctx: Context, tc: int = 1040, end: int = 1510,
+               min_range: float = 0.0012) -> list[int]:
+    """'MagicWave v2': the 10:40 candle is the time candle (used only if its range is >= 0.12% of its close).
+    After it: +1 while close > its high with close > EMA21 and Supertrend(10,3) up; -1 mirrored below its low.
+    The script re-enters every candle while flat; here an entry needs the state to turn on again."""
+    close = [c.close for c in candles]
+    hi, lo = [c.high for c in candles], [c.low for c in candles]
+    e21 = ind.ema(close, 21)
+    _, st = ind.supertrend(hi, lo, close, 10, 3.0)
+    out: list[int] = []
+    day = None
+    tc_hl: tuple[float, float] | None = None
+    for i, c in enumerate(candles):
+        d = c.start.astimezone(IST).date()
+        if d != day:
+            day, tc_hl = d, None
+        hm = _hhmm(c)
+        if hm == tc:
+            tc_hl = (c.high, c.low) if c.close and (c.high - c.low) / c.close >= min_range else None
+        sig = 0
+        if tc_hl is not None and tc < hm < end:
+            if c.close > tc_hl[0] and c.close > e21[i] and st[i] == 1:
+                sig = 1
+            elif c.close < tc_hl[1] and c.close < e21[i] and st[i] == -1:
+                sig = -1
+        out.append(sig)
+    return out
+
+
+def fvg_retest(candles: list[Candle], ctx: Context, min_score: int = 3, start: int = 930,
+               end: int = 1510) -> list[int]:
+    """'FVG Reference Retest - Scored': a bearish fair value gap (high below the low two candles back) scores 1-5
+    (gap >= 0.25 ATR14, middle candle body >= 0.6 ATR14, close < EMA21, Supertrend down); with score >= 3, the first
+    red candle that trades up into the gap and closes below its top and below EMA21 gives -1. Bullish mirrored
+    gives +1. Each gap is used once; zones reset every day. Both directions here (the script's default was PE
+    only - choose sides in Settings)."""
+    close = [c.close for c in candles]
+    hi, lo = [c.high for c in candles], [c.low for c in candles]
+    e21 = ind.ema(close, 21)
+    atr = ind.atr(hi, lo, close, 14)
+    _, st = ind.supertrend(hi, lo, close, 10, 3.0)
+    bear = bull = None  # [top, bottom, score, used]
+    day = None
+    out: list[int] = []
+    for i, c in enumerate(candles):
+        d = c.start.astimezone(IST).date()
+        if d != day:
+            day, bear, bull = d, None, None
+        if i >= 2:
+            body = abs(candles[i - 1].close - candles[i - 1].open)
+            if hi[i] < lo[i - 2]:
+                gap = lo[i - 2] - hi[i]
+                sc = 1 + (gap >= atr[i] * 0.25) + (body >= atr[i] * 0.60) + (c.close < e21[i]) + (st[i] == -1)
+                bear = [lo[i - 2], hi[i], sc, False]
+            if lo[i] > hi[i - 2]:
+                gap = lo[i] - hi[i - 2]
+                sc = 1 + (gap >= atr[i] * 0.25) + (body >= atr[i] * 0.60) + (c.close > e21[i]) + (st[i] == 1)
+                bull = [lo[i], hi[i - 2], sc, False]
+        sig = 0
+        if start <= _hhmm(c) < end:
+            if bear and not bear[3] and bear[2] >= min_score and c.high >= bear[1] and c.close < bear[0] \
+                    and c.close < c.open and c.close < e21[i]:
+                bear[3], sig = True, -1
+            elif bull and not bull[3] and bull[2] >= min_score and c.low <= bull[0] and c.close > bull[1] \
+                    and c.close > c.open and c.close > e21[i]:
+                bull[3], sig = True, 1
+        out.append(sig)
+    return out
+
+
 _SESSION_OPEN_MIN = 9 * 60 + 15
 _FIVE = timedelta(minutes=5)
 
@@ -252,6 +375,7 @@ class StrategyDef:
     fn: Callable[[list[Candle], Context], list[int]]
     min_candles: int
     lookback_days: int = 7  # calendar days of 5m candles the live runner feeds this strategy
+    paper_default: bool = True  # enabled in paper when first added; False = backtest first, enable in Settings
 
 
 STRATEGIES: dict[str, StrategyDef] = {
@@ -271,6 +395,12 @@ STRATEGIES: dict[str, StrategyDef] = {
     "go1_htf15": StrategyDef("go1_htf15", "GO_1 EMA9/21 cross + RSI + 15m trend filter", with_htf(go1, 15), 40, 20),
     "st_htf60": StrategyDef("st_htf60", "Supertrend(10,3) flip + 60m trend filter",
                             with_htf(supertrend_flip, 60), 30, 20),
+    # ported from TradingView scripts (22 Dec 2026); added switched off until a backtest earns them a paper run
+    "bbkc_sqz": StrategyDef("bbkc_sqz", "BB-KC squeeze fire + EMA21 + Supertrend (TradingView port)",
+                            bb_kc_squeeze, 60, 7, False),
+    "magicwave": StrategyDef("magicwave", "MagicWave: 10:40 candle breakout + EMA21 + Supertrend (TradingView port)",
+                             magic_wave, 40, 7, False),
+    "fvg": StrategyDef("fvg", "FVG retest, score >= 3 (TradingView port)", fvg_retest, 40, 7, False),
 }
 
 
