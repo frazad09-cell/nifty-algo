@@ -138,9 +138,13 @@ class SignalRunner:
             self.state["last_error"] = None
             return []
         expected = floor_5m(now) - INTERVAL  # start of the candle that just closed
+        # fetch enough history for the strategy that needs the most; each one gets only its own window below
+        lookbacks = {i["internal"]: max(self.lookback_days, STRATEGIES[i["internal"]].lookback_days)
+                     for i in indicators}
+        fetch_days = max(lookbacks.values())
         candles: list[Candle] = []
         for attempt in range(self.retries):
-            start = now - timedelta(days=self.lookback_days)
+            start = now - timedelta(days=fetch_days)
             rows = await self._fetch(NIFTY_SPOT_TOKEN, start, now, "5minute")
             candles = sorted((c for c in rows if c.start + INTERVAL <= ist(self.clock.now())), key=lambda c: c.start)
             if candles and ist(candles[-1].start) >= expected:
@@ -157,10 +161,12 @@ class SignalRunner:
         queued = []
         for indc in indicators:
             sd = STRATEGIES[indc["internal"]]
-            if len(candles) < sd.min_candles:
-                self.state["last_error"] = f"{indc['name']}: only {len(candles)} candles (needs {sd.min_candles})"
+            since = now - timedelta(days=lookbacks[indc["internal"]])
+            own = [c for c in candles if c.start >= since]
+            if len(own) < sd.min_candles:
+                self.state["last_error"] = f"{indc['name']}: only {len(own)} candles (needs {sd.min_candles})"
                 continue
-            states = sd.fn(candles, ctx)
+            states = sd.fn(own, ctx)
             sig = entry_signal(states)
             if not sig:
                 continue

@@ -20,7 +20,7 @@ from . import strategy as rules
 from .charges import total as charges_total
 from .clock import IST
 from .signals import indicators as ind
-from .signals.strategies import STRATEGIES, Candle, DayHLC
+from .signals.strategies import STRATEGIES, Candle, DayHLC, htf_trend
 
 FIVE = timedelta(minutes=5)
 
@@ -65,29 +65,6 @@ def _round(p: Decimal, tick: Decimal) -> Decimal:
 
 
 OPEN_T = time(9, 15)
-
-
-def htf_trend(candles: list[Candle], minutes: int, span: int = 20) -> list[int]:
-    """For each 5m candle: +1/-1/0 = the higher-timeframe close above/below its EMA, from completed HTF bars only.
-
-    HTF bars are built from the session open (09:15) in blocks of `minutes`; a bar counts once its last
-    5-minute candle has closed, so the value at candle i never looks ahead."""
-    alpha = 2.0 / (span + 1.0)
-    ema_v = None
-    count = 0
-    cur = 0
-    out: list[int] = []
-    for c in candles:
-        start = c.start.astimezone(IST)
-        mins = (start.hour * 60 + start.minute + 5) - (OPEN_T.hour * 60 + OPEN_T.minute)
-        if mins % minutes == 0 or (start + FIVE).time() >= time(15, 30):
-            close = float(c.close)
-            ema_v = close if ema_v is None else alpha * close + (1 - alpha) * ema_v
-            count += 1
-            if count >= span:
-                cur = 1 if close > ema_v else (-1 if close < ema_v else 0)
-        out.append(cur)
-    return out
 
 
 def simulate_strategy(key: str, candles: list[Candle], ctx: dict, p: Params) -> list[dict]:

@@ -274,3 +274,29 @@ def test_atr_stop_sets_the_initial_stop_from_volatility(monkeypatch):
     t = run_t(monkeypatch, candles, states, p)
     # ATR ~40 points x 1 x delta 0.5 = 20 premium points = 20% of 100
     assert t and D("15") <= D(t[0]["stop_pct"]) <= D("25")
+
+
+def test_live_htf_variant_matches_backtest_htf_filter():
+    """bollinger_htf15 in paper must take exactly the trades the backtest shows for bollinger + HTF 15."""
+    import random
+    from datetime import datetime, timedelta
+
+    from app.clock import IST
+    rnd = random.Random(7)
+    candles, px = [], 24000.0
+    day = datetime(2026, 11, 2, tzinfo=IST)
+    while len(candles) < 75 * 15:
+        if day.weekday() < 5:
+            for k in range(75):
+                o = px
+                px += rnd.gauss(0, 12)
+                candles.append(Candle(day.replace(hour=9, minute=15) + timedelta(minutes=5 * k), o,
+                                      max(o, px) + 4, min(o, px) - 4, px))
+        day += timedelta(days=1)
+    ctx = {"prev_day": {}}  # these three strategies do not use previous-day levels
+    for var, base, m in [("bollinger_htf15", "bollinger", 15), ("st_htf60", "st_int", 60),
+                         ("go1_htf15", "go1_int", 15)]:
+        a = bt.simulate_strategy(var, candles, ctx, bt.Params())
+        b = bt.simulate_strategy(base, candles, ctx, bt.Params(htf_minutes=m))
+        strip = lambda ts: [{k: v for k, v in t.items() if k != "strategy"} for t in ts]  # noqa: E731
+        assert strip(a) == strip(b) and len(a) > 0

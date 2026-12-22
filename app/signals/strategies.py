@@ -10,7 +10,7 @@ To add a strategy later: write a function with the same signature and register i
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from typing import Callable
 
 from ..clock import IST
@@ -199,12 +199,59 @@ def narrow_cpr_breakout(candles: list[Candle], ctx: Context, narrow_ratio: float
     return out
 
 
+_SESSION_OPEN_MIN = 9 * 60 + 15
+_FIVE = timedelta(minutes=5)
+
+
+def htf_trend(candles: list[Candle], minutes: int, span: int = 20) -> list[int]:
+    """For each 5m candle: +1/-1/0 = the higher-timeframe close above/below its EMA, from completed HTF bars only.
+
+    HTF bars are built from the session open (09:15) in blocks of `minutes`; a bar counts once its last
+    5-minute candle has closed, so the value at candle i never looks ahead."""
+    alpha = 2.0 / (span + 1.0)
+    ema_v = None
+    count = 0
+    cur = 0
+    out: list[int] = []
+    for c in candles:
+        start = c.start.astimezone(IST)
+        mins = (start.hour * 60 + start.minute + 5) - _SESSION_OPEN_MIN
+        if mins % minutes == 0 or (start + _FIVE).time() >= time(15, 30):
+            close = float(c.close)
+            ema_v = close if ema_v is None else alpha * close + (1 - alpha) * ema_v
+            count += 1
+            if count >= span:
+                cur = 1 if close > ema_v else (-1 if close < ema_v else 0)
+        out.append(cur)
+    return out
+
+
+def with_htf(base: Callable[[list[Candle], Context], list[int]], minutes: int):
+    """Wrap a strategy so it only fires when its fresh signal agrees with the higher-timeframe trend.
+
+    The output is non-zero only on the candle where the base state changes to +1/-1 AND the HTF trend
+    points the same way - exactly the entry rule the backtest uses with "higher timeframe" set, so a
+    trend that turns later never triggers a late entry on an old signal."""
+    def fn(candles: list[Candle], ctx: Context) -> list[int]:
+        states = base(candles, ctx)
+        trend = htf_trend(candles, minutes)
+        out = [0] * len(states)
+        for i in range(1, len(states)):
+            s = states[i]
+            if s != 0 and s != states[i - 1] and trend[i] == s:
+                out[i] = s
+        return out
+    fn.__name__ = f"{base.__name__}_htf{minutes}"
+    return fn
+
+
 @dataclass(frozen=True)
 class StrategyDef:
     key: str
     title: str
     fn: Callable[[list[Candle], Context], list[int]]
     min_candles: int
+    lookback_days: int = 7  # calendar days of 5m candles the live runner feeds this strategy
 
 
 STRATEGIES: dict[str, StrategyDef] = {
@@ -216,6 +263,14 @@ STRATEGIES: dict[str, StrategyDef] = {
     "orb_int": StrategyDef("orb_int", "Opening range breakout, first 15 min (5m, internal twin)", opening_range_breakout, 5),
     "cpr_pdh": StrategyDef("cpr_pdh", "Narrow CPR day + 15m close beyond previous day high/low (max 1 a day)",
                            narrow_cpr_breakout, 3),
+    # trend-filtered variants (picked from backtests on 22 Dec 2026; run in paper next to the originals)
+    "bollinger_htf15": StrategyDef("bollinger_htf15", "Bollinger squeeze breakout + 15m trend filter",
+                                   with_htf(bollinger_squeeze, 15), 85, 20),
+    "cpr_htf15": StrategyDef("cpr_htf15", "CPR + Camarilla + Fibonacci + 15m trend filter",
+                             with_htf(cpr_camarilla_fib, 15), 60, 20),
+    "go1_htf15": StrategyDef("go1_htf15", "GO_1 EMA9/21 cross + RSI + 15m trend filter", with_htf(go1, 15), 40, 20),
+    "st_htf60": StrategyDef("st_htf60", "Supertrend(10,3) flip + 60m trend filter",
+                            with_htf(supertrend_flip, 60), 30, 20),
 }
 
 

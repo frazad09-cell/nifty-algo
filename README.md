@@ -74,6 +74,11 @@ indicators in Settings (enable/disable, CE/PE). New ones are added in `app/signa
 (Supertrend(10,3) flip) and `orb_int` (close crossing the first 15-minute high/low after 09:30). Run them next to the
 Chartink versions for a while; if they match, the Chartink alerts can be switched off.
 
+**Trend-filtered variants:** `bollinger_htf15`, `cpr_htf15`, `go1_htf15` and `st_htf60` fire only when the base
+strategy's fresh signal agrees with the higher-timeframe trend (15m or 60m close vs EMA20, completed bars only) - the
+same rule as the backtest's "higher timeframe" option, so paper trades match the backtest. They get 20 days of candles
+so the trend is warmed up; the originals keep their 7-day window and are unchanged.
+
 **Backtest** (dashboard → Backtest): fetches 30–180 days of NIFTY 5-minute candles from Kite and replays the internal
 strategies with the live entry/stop/trailing/target rules. Expired option prices are not available from Kite, so the
 premium is modelled (ATM premium × delta × index move, no theta/IV), with an estimated charge per trade. Use it to

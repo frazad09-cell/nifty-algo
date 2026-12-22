@@ -100,7 +100,26 @@ def test_cpr_camarilla_fib_long_and_short():
 
 
 def test_registry_has_all_internal_strategies():
-    assert set(STRATEGIES) == {"macd", "bollinger", "cpr", "go1_int", "st_int", "orb_int", "cpr_pdh"}
+    assert set(STRATEGIES) == {"macd", "bollinger", "cpr", "go1_int", "st_int", "orb_int", "cpr_pdh",
+                               "bollinger_htf15", "cpr_htf15", "go1_htf15", "st_htf60"}
+
+
+def test_htf_variant_fires_only_on_fresh_signal_with_trend():
+    from app.signals.strategies import with_htf
+    base_states = [0, 1, 1, 1, 0, -1, -1, 1]
+    trend = [0, -1, 1, 1, 1, 1, -1, 1]
+    import app.signals.strategies as S
+    orig = S.htf_trend
+    S.htf_trend = lambda cs, m: trend
+    try:
+        fn = with_htf(lambda cs, ctx: base_states, 15)
+        out = fn([None] * len(base_states), {})
+    finally:
+        S.htf_trend = orig
+    # i=1: +1 against a falling trend -> no; i=2: trend turns up but the signal is old -> no (no late entry)
+    # i=5: -1 with trend +1 -> no; i=7: fresh +1 with trend +1 -> yes
+    assert out == [0, 0, 0, 0, 0, 0, 0, 1]
+    assert [entry_signal(out[: i + 1]) for i in range(len(out))] == out
 
 
 # ---------------------------------------------------------------- runner
@@ -186,6 +205,27 @@ def test_runner_idle_outside_session_and_weekends(tmp_path, run):
         assert await r.run_once() == [] and src.calls == []  # first candle not closed yet
         h.clock.set(datetime(2026, 12, 19, 11, 0, 6, tzinfo=IST))  # Saturday
         assert await r.run_once() == [] and src.calls == []
+    run(go())
+
+
+def test_runner_gives_each_strategy_its_own_candle_window(tmp_path, run):
+    async def go():
+        seen = {}
+        import app.signals.runner as R
+        from app.signals.strategies import StrategyDef
+        short = StrategyDef("short", "t", lambda cs, ctx: seen.setdefault("short", cs) and [0] * len(cs), 0, 7)
+        long_ = StrategyDef("long", "t", lambda cs, ctx: seen.setdefault("long", cs) and [0] * len(cs), 0, 20)
+        R.STRATEGIES["short"], R.STRATEGIES["long"] = short, long_
+        try:
+            closes = [24000.0] * (288 * 12)  # 12 days of back-to-back 5m candles
+            h, r, _ = runner_setup(tmp_path, closes, NOW, indicators=[
+                {"name": "short", "internal": "short", "enabled": True, "sides": ["C", "P"]},
+                {"name": "long", "internal": "long", "enabled": True, "sides": ["C", "P"]}])
+            await r.run_once()
+        finally:
+            del R.STRATEGIES["short"], R.STRATEGIES["long"]
+        assert min(c.start for c in seen["short"]) >= NOW - timedelta(days=7)
+        assert len(seen["long"]) > len(seen["short"]) and seen["long"][-1] == seen["short"][-1]
     run(go())
 
 
