@@ -63,6 +63,11 @@ class Settings:
     kite_api_secret: str | None = None
     kite_access_token: str | None = None
     configured_elastic_ip: str | None = None
+    # phone notifications (optional); secrets kept out of repr
+    whatsapp_phone: str | None = field(default=None, repr=False)
+    whatsapp_apikey: str | None = field(default=None, repr=False)
+    telegram_bot_token: str | None = field(default=None, repr=False)
+    telegram_chat_id: str | None = field(default=None, repr=False)
 
     lots: int = 1
     product: str = "MIS"
@@ -120,6 +125,10 @@ def load_settings() -> Settings:
         kite_api_secret=_get("KITE_API_SECRET"),
         kite_access_token=_get("KITE_ACCESS_TOKEN"),
         configured_elastic_ip=_get("ELASTIC_IP"),
+        whatsapp_phone=_get("WHATSAPP_PHONE"),
+        whatsapp_apikey=_get("WHATSAPP_APIKEY"),
+        telegram_bot_token=_get("TELEGRAM_BOT_TOKEN"),
+        telegram_chat_id=_get("TELEGRAM_CHAT_ID"),
         lots=_int("LOTS", 1),
         product=(_get("PRODUCT", "MIS") or "MIS").upper(),
         option_expiry=_get("OPTION_EXPIRY"),

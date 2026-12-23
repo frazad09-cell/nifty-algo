@@ -157,7 +157,8 @@ class SignalRunner:
             return []
         self.state["last_candle"] = ist(candles[-1].start).strftime("%d-%b %H:%M")
         self.state["last_error"] = None
-        ctx = {"prev_day": await self.prev_day_map(ist(now).date())}
+        ctx = {"prev_day": await self.prev_day_map(ist(now).date()),
+               "claude_levels": self.db.get_setting("claude_levels", []) or []}
         queued = []
         for indc in indicators:
             sd = STRATEGIES[indc["internal"]]

@@ -38,12 +38,22 @@
           Signals come from Kite candles inside the app; no webhook needed.</p>
       {% endif %}
       <label><input type="checkbox" name="ind_enabled_{{ i }}" value="1" {{ 'checked' if ind.enabled }}> Enabled</label>
+      {% if ind.internal %}
+      {# internal strategies take no webhooks: keep the stored values, hide the controls #}
+      {% if ind.chartink %}<input type="hidden" name="ind_chartink_{{ i }}" value="1">{% endif %}
+      {% if ind.tradingview %}<input type="hidden" name="ind_tradingview_{{ i }}" value="1">{% endif %}
+      <input type="hidden" name="ind_scan_{{ i }}" value="{{ ind.chartink_scan_name }}">
+      <input type="hidden" name="ind_symbol_{{ i }}" value="{{ ind.get('chartink_symbol', 'NIFTY') }}">
+      {% else %}
       <label><input type="checkbox" name="ind_chartink_{{ i }}" value="1" {{ 'checked' if ind.chartink }}> Chartink</label>
       <label><input type="checkbox" name="ind_tradingview_{{ i }}" value="1" {{ 'checked' if ind.tradingview }}> TradingView</label>
+      {% endif %}
       <label><input type="checkbox" name="ind_side_C_{{ i }}" value="1" {{ 'checked' if 'C' in ind.sides }}> CE (side C)</label>
       <label><input type="checkbox" name="ind_side_P_{{ i }}" value="1" {{ 'checked' if 'P' in ind.sides }}> PE (side P)</label>
+      {% if not ind.internal %}
       <label>Chartink scan_name must equal (optional) <input name="ind_scan_{{ i }}" value="{{ ind.chartink_scan_name }}"></label>
       <label>Chartink "stocks" must include symbol (blank = any) <input name="ind_symbol_{{ i }}" value="{{ ind.get('chartink_symbol', 'NIFTY') }}"></label>
+      {% endif %}
       <label><input type="checkbox" name="ind_remove_{{ i }}" value="1"> Remove this indicator</label>
     </div>
   {% endfor %}
@@ -71,6 +81,49 @@
   <button type="submit">Save</button>
 </section>
 </form>
+
+<section class="card">
+  <h2>Claude's levels for today ({{ today }})</h2>
+  <p class="small">Strategy <b>claude_lv</b> buys the ATM CE when a 5-minute NIFTY candle closes above the CE level and
+    the ATM PE when one closes below the PE level, for candles closing between From and To. One CE and one PE per
+    plan; exits use the normal rules. Copy the numbers from Claude's plan.</p>
+  {% if claude_plans %}
+  <table>
+    <thead><tr><th>Saved</th><th>From</th><th>To</th><th>CE above</th><th>PE below</th></tr></thead>
+    <tbody>{% for p in claude_plans %}
+      <tr><td>{{ p.saved_at }}</td><td>{{ p['from'] }}</td><td>{{ p.to }}</td>
+        <td>{{ p.ce_above or '–' }}</td><td>{{ p.pe_below or '–' }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p>No levels for today.</p>{% endif %}
+  <form method="post" action="/admin/claude-plan">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>CE: 5m close above <input type="number" step="0.05" name="ce_above"></label>
+    <label>PE: 5m close below <input type="number" step="0.05" name="pe_below"></label>
+    <label>From <input type="time" name="from" value="09:20"></label>
+    <label>To <input type="time" name="to" value="15:00"></label>
+    <button type="submit">Save levels</button>
+  </form>
+  {% if claude_plans %}
+  <form method="post" action="/admin/claude-plan"><input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="clear" value="1"><button type="submit">Remove today's levels</button></form>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Phone notifications</h2>
+  {% if notify_channels %}
+    <p class="pos">On: {{ notify_channels|join(', ') }}. Every entry and exit (paper and live) and every
+      "needs attention" is sent.</p>
+    {% if notify_last.at %}<p class="small">Last message {{ notify_last.at }}:
+      {% if notify_last.ok %}<span class="pos">sent</span>{% else %}<span class="neg">failed ({{ notify_last.error }})</span>{% endif %}</p>{% endif %}
+    <form method="post" action="/admin/notify-test"><input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit">Send a test message</button></form>
+  {% else %}
+    <p>Off. Add <code>WHATSAPP_PHONE</code> and <code>WHATSAPP_APIKEY</code> (CallMeBot) or
+      <code>TELEGRAM_BOT_TOKEN</code> and <code>TELEGRAM_CHAT_ID</code> to the server env file and restart.</p>
+  {% endif %}
+</section>
 
 <section class="card">
   <h2>Zerodha Kite</h2>

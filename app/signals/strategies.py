@@ -322,6 +322,35 @@ def fvg_retest(candles: list[Candle], ctx: Context, min_score: int = 3, start: i
     return out
 
 
+def claude_levels(candles: list[Candle], ctx: Context) -> list[int]:
+    """Levels from Claude's daily plan (saved in Settings): +1 on the first 5-minute candle that closes above
+    ce_above, -1 on the first that closes below pe_below, counting only candles whose close time falls inside
+    the plan's [from, to] window. At most one CE and one PE per plan. Without saved levels it never fires
+    (so it does nothing in backtests)."""
+    plans = ctx.get("claude_levels") or []
+    out = [0] * len(candles)
+    if not plans:
+        return out
+    fired: set[tuple[int, str]] = set()
+    for i, c in enumerate(candles):
+        start = c.start.astimezone(IST)
+        d = start.date().isoformat()
+        close_hm = (start + timedelta(minutes=5)).strftime("%H:%M")
+        for n, p in enumerate(plans):
+            if p.get("date") != d or not (p.get("from", "09:20") <= close_hm <= p.get("to", "15:00")):
+                continue
+            ce, pe = p.get("ce_above"), p.get("pe_below")
+            if ce is not None and c.close > ce and (n, "C") not in fired:
+                fired.add((n, "C"))
+                out[i] = 1
+            elif pe is not None and c.close < pe and (n, "P") not in fired:
+                fired.add((n, "P"))
+                out[i] = -1
+            if out[i]:
+                break
+    return out
+
+
 _SESSION_OPEN_MIN = 9 * 60 + 15
 _FIVE = timedelta(minutes=5)
 
@@ -401,6 +430,8 @@ STRATEGIES: dict[str, StrategyDef] = {
     "magicwave": StrategyDef("magicwave", "MagicWave: 10:40 candle breakout + EMA21 + Supertrend (TradingView port)",
                              magic_wave, 40, 7, False),
     "fvg": StrategyDef("fvg", "FVG retest, score >= 3 (TradingView port)", fvg_retest, 40, 7, False),
+    "claude_lv": StrategyDef("claude_lv", "Claude's daily levels: CE above / PE below on a 5m close (set in Settings)",
+                             claude_levels, 1, 7, True),
 }
 
 

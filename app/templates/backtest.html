@@ -36,7 +36,7 @@
   <h2>Backtest internal strategies</h2>
   <p class="small">Uses historical NIFTY 50 5-minute candles from Kite. Kite does not keep prices of expired option
     contracts, so the option premium is <b>modelled</b>: an ATM option starting at the premium below, moving by
-    delta × the NIFTY move (no volatility change; time decay only if you set it below). The trade rules are the live ones: 3% stop on
+    delta × the NIFTY move (no volatility change; time decay only if you set it below). The trade rules are the live ones: {{ settings_stop_pct }}% stop on
     premium (or the % you choose), ₹500/₹1,000/₹1,500 trailing floors, ₹2,000 target, entry window, 15:15 square-off and per-strategy daily
     limits. Entry is the next candle's open; within a candle the adverse move is checked first. Net P&amp;L subtracts
     the Zerodha charges computed for each trade (brokerage, STT, exchange, SEBI, stamp duty, GST) and any extra

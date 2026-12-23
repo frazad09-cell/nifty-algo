@@ -91,6 +91,14 @@ the scripts; exits are this app's rules. They are added switched off; enable one
 **Time decay** (backtest option): premium lost per hour held, so wider stops are not flattered. A weekly ATM NIFTY
 option loses very roughly Rs 10-15 a day; 2 per hour is a reasonable test value.
 
+**Phone notifications:** set `WHATSAPP_PHONE` + `WHATSAPP_APIKEY` (CallMeBot, personal use) and/or
+`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` in the env file. Every entry (with stop and target), exit and "needs
+attention" is sent; Settings has a test button. Keys stay in the env file and are never logged.
+
+**Claude's levels (`claude_lv`):** Settings → "Claude's levels for today": CE level, PE level and a time window. The
+strategy buys the ATM CE on the first 5-minute close above the CE level and the ATM PE on the first close below the
+PE level inside the window (one each per saved plan); exits use the normal rules.
+
 **Compare settings** (same page): uses the form as the baseline and changes one thing at a time (stop 8/12/15/20%,
 break-even stop from Rs 700/800 profit,
 trend filter off/15m/60m, entries 09:30-14:30, no entries after 13:00, max 1-2 trades a day, skip Tuesday expiry,

@@ -30,6 +30,7 @@ from .engine import D, Engine
 from .instruments import DemoInstrumentSource, InstrumentResolver, KiteInstrumentSource
 from .kite_session import KiteSession
 from .market_data import KiteFeed, MarketFeed, ReplayFeed
+from .notify import Notifier
 from .signals.runner import KiteCandleSource, SignalRunner
 from .signals.strategies import STRATEGIES
 from .webhooks import (
@@ -117,8 +118,10 @@ class AppState:
             broker = KiteBroker(_LazyKite(self.kite))
         self.feed = feed
         self.resolver = InstrumentResolver(instrument_source)
+        self.notifier = Notifier(settings.whatsapp_phone, settings.whatsapp_apikey,
+                                 settings.telegram_bot_token, settings.telegram_chat_id)
         self.engine = Engine(self.db, settings, clock, feed, self.resolver, broker,
-                             notify=self.broadcaster.notify)
+                             notify=self.broadcaster.notify, notifier=self.notifier)
         if candle_source is None and settings.market_data == "kite":
             candle_source = KiteCandleSource(_LazyKite(self.kite))
         self.signals = SignalRunner(self.db, clock, candle_source, wake=self.engine.wake,
@@ -501,6 +504,9 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
             "host": settings.public_hostname, "msg": request.query_params.get("msg"),
             "stats_since": st.db.get_setting("stats_since") or "",
             "strategy_titles": {k: v.title for k, v in STRATEGIES.items()},
+            "notify_channels": st.notifier.channels(), "notify_last": st.notifier.last,
+            "claude_plans": claude_plans_today(st),
+            "today": ist(st.clock.now()).date().isoformat(),
         })
 
     @app.get("/api/state")
@@ -630,6 +636,62 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
         st.db.set_setting("indicators", indicators)
         st.broadcaster.notify()
         return back("Saved. Changes apply to the next alert.")
+
+    @app.post("/admin/notify-test")
+    async def notify_test(request: Request):
+        if not await require_csrf(request):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        st = S(request)
+        if not st.notifier.enabled:
+            return back("No phone channel configured: add WHATSAPP_PHONE + WHATSAPP_APIKEY (or Telegram) to the env file")
+        ok = await st.notifier.send_now("✅ NIFTY algo: test message. Trade alerts will arrive here.")
+        return back("Test message sent" if ok else f"Test message failed: {st.notifier.last.get('error')}")
+
+    @app.post("/admin/claude-plan")
+    async def claude_plan(request: Request):
+        """Levels from Claude's daily plan: the 'claude_lv' strategy buys CE on a 5-minute close above
+        ce_above and PE on a close below pe_below, only for candles that close inside [from, to]."""
+        if not await require_csrf(request):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        st = S(request)
+        form = await request.form()
+        today = ist(st.clock.now()).date().isoformat()
+        plans = [p for p in st.db.get_setting("claude_levels", []) or [] if p.get("date", "") >= today]
+        if form.get("clear") == "1":
+            st.db.set_setting("claude_levels", [p for p in plans if p.get("date") != today])
+            return back("Today's Claude levels removed")
+        try:
+            def num(name):
+                raw = str(form.get(name, "")).strip()
+                if not raw:
+                    return None
+                v = float(raw)
+                if not 1000 <= v <= 100000:
+                    raise ValueError(f"{name} looks wrong")
+                return v
+            ce, pe = num("ce_above"), num("pe_below")
+            if ce is None and pe is None:
+                raise ValueError("enter a CE level, a PE level or both")
+            if ce is not None and pe is not None and pe >= ce:
+                raise ValueError("PE level must be below the CE level")
+            frm = str(form.get("from") or "09:20").strip()[:5]
+            to = str(form.get("to") or "15:00").strip()[:5]
+            for t in (frm, to):
+                hh, mm = t.split(":")
+                dt_time(int(hh), int(mm))
+            if frm >= to:
+                raise ValueError("'from' must be before 'to'")
+        except Exception as exc:  # noqa: BLE001
+            return back(f"Not saved: {exc}")
+        plans.append({"date": today, "from": frm, "to": to, "ce_above": ce, "pe_below": pe,
+                      "saved_at": ist(st.clock.now()).strftime("%H:%M")})
+        st.db.set_setting("claude_levels", plans)
+        text = (f"🧭 Claude levels {frm}-{to}: "
+                + (f"CE if 5m close > {ce:,.2f}" if ce else "")
+                + (" | " if ce and pe else "")
+                + (f"PE if 5m close < {pe:,.2f}" if pe else ""))
+        st.notifier.send(text)
+        return back("Claude levels saved")
 
     @app.post("/admin/check-ip")
     async def check_ip(request: Request):
@@ -848,6 +910,11 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
         return response
 
     return app
+
+
+def claude_plans_today(st) -> list[dict]:
+    today = ist(st.clock.now()).date().isoformat()
+    return [p for p in st.db.get_setting("claude_levels", []) or [] if p.get("date") == today]
 
 
 def app_factory() -> FastAPI:

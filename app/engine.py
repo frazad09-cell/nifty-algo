@@ -23,6 +23,7 @@ from .config import Settings
 from .db import Database
 from .instruments import NIFTY_SPOT_TOKEN, InstrumentResolver, ResolutionError
 from .market_data import MarketFeed, QuoteCache, Tick
+from .notify import entry_text, exit_text
 
 log = logging.getLogger("nifty.engine")
 
@@ -48,6 +49,7 @@ class Engine:
         broker: Broker | None = None,
         notify: Callable[[], None] | None = None,
         poll_interval: float = 0.25,
+        notifier=None,
     ) -> None:
         if settings.is_live and broker is None:
             raise RuntimeError("live mode requires a broker")
@@ -60,6 +62,7 @@ class Engine:
         self.resolver = resolver
         self.broker = broker
         self.notify = notify or (lambda: None)
+        self.notifier = notifier  # phone messages (WhatsApp/Telegram); None = off
         self.poll_interval = poll_interval
         self.quotes = QuoteCache()
         self.ticks: asyncio.Queue[Tick] = asyncio.Queue()
@@ -381,6 +384,7 @@ class Engine:
         ).rowcount
         if n:
             self.plog(p["id"], "ENTRY", f"price={entry} qty={qty} stop={st.stop_price}")
+            self._phone(entry_text, p, entry, qty, st.stop_price, ist(at).strftime("%H:%M"))
             return st
         return None
 
@@ -416,6 +420,14 @@ class Engine:
         else:
             self.spawn(self.live_watch_stop(p["id"]), ("watch", p["id"]))
 
+    def _phone(self, make, *args) -> None:
+        if self.notifier is None:
+            return
+        try:
+            self.notifier.send(make(*args))
+        except Exception:  # noqa: BLE001  - a message must never break trading
+            log.exception("notification text failed")
+
     def close(self, pid: int, exit_price: Decimal, at: datetime, reason: str,
               exit_order_id: str | None = None) -> bool:
         p = self.position(pid)
@@ -431,6 +443,7 @@ class Engine:
         ).rowcount
         if n:
             self.plog(pid, "EXIT", f"reason={reason} price={exit_price} pnl={pnl}")
+            self._phone(exit_text, p, exit_price, pnl, reason, ist(at).strftime("%H:%M"))
             self.feed.unsubscribe([p["instrument_token"]])
             self.notify()
         return bool(n)
@@ -450,6 +463,8 @@ class Engine:
                         (message, to_iso(self.now()), pid))
         self.plog(pid, "ATTENTION", message)
         log.error("position %s needs attention: %s", pid, message)
+        if self.notifier is not None:
+            self.notifier.send(f"⚠️ ATTENTION position {pid}: {message}")
         self.notify()
 
     # ------------------------------------------------------------------ housekeeping
