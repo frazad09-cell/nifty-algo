@@ -397,6 +397,20 @@ def with_htf(base: Callable[[list[Candle], Context], list[int]], minutes: int):
     return fn
 
 
+def with_entry_cutoff(base: Callable[[list[Candle], Context], list[int]], cutoff: str):
+    """Wrap a strategy so it gives no entry on candles that close at or after `cutoff` (HH:MM, IST), the same
+    as the backtest's entry_end. Exits are unaffected."""
+    def fn(candles: list[Candle], ctx: Context) -> list[int]:
+        states = base(candles, ctx)
+        out = list(states)
+        for i, c in enumerate(candles):
+            if out[i] and (c.start.astimezone(IST) + timedelta(minutes=5)).strftime("%H:%M") >= cutoff:
+                out[i] = 0
+        return out
+    fn.__name__ = f"{base.__name__}_until{cutoff.replace(':', '')}"
+    return fn
+
+
 @dataclass(frozen=True)
 class StrategyDef:
     key: str
@@ -430,6 +444,9 @@ STRATEGIES: dict[str, StrategyDef] = {
     "magicwave": StrategyDef("magicwave", "MagicWave: 10:40 candle breakout + EMA21 + Supertrend (TradingView port)",
                              magic_wave, 40, 7, False),
     "fvg": StrategyDef("fvg", "FVG retest, score >= 3 (TradingView port)", fvg_retest, 40, 7, False),
+    # picked from 4 backtests (theta included, both halves profitable): cpr + 15m trend, no entries from 13:00
+    "cpr_am": StrategyDef("cpr_am", "CPR + Camarilla + Fibonacci + 15m trend, entries before 13:00 only",
+                          with_entry_cutoff(with_htf(cpr_camarilla_fib, 15), "13:00"), 60, 20),
     "claude_lv": StrategyDef("claude_lv", "Claude's daily levels: CE above / PE below on a 5m close (set in Settings)",
                              claude_levels, 1, 7, True),
 }

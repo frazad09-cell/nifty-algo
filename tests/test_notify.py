@@ -63,8 +63,9 @@ class FakeNotifier:
     def __init__(self):
         self.sent = []
 
-    def send(self, text):
+    def send(self, text, ack=False):
         self.sent.append(text)
+        self.acks = getattr(self, "acks", []) + [ack]
 
 
 def test_engine_sends_entry_and_exit_messages(tmp_path, run):
@@ -122,3 +123,6 @@ def test_claude_plan_and_notify_routes(client):  # noqa: F811
     client.post("/admin/claude-plan", data={"csrf": csrf, "clear": "1"})
     assert client.st.db.get_setting("claude_levels") == []
     assert client.post("/admin/claude-plan", data={"ce_above": "1"}).status_code == 403  # csrf needed
+    pre = client.get("/settings?ce=25480&pe=25310&from=09:50&to=11:00").text
+    assert 'value="25480"' in pre and 'value="25310"' in pre and 'value="09:50"' in pre
+    assert "filled in below" in pre

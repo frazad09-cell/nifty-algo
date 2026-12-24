@@ -424,7 +424,7 @@ class Engine:
         if self.notifier is None:
             return
         try:
-            self.notifier.send(make(*args))
+            self.notifier.send(make(*args), ack=True)
         except Exception:  # noqa: BLE001  - a message must never break trading
             log.exception("notification text failed")
 
@@ -464,7 +464,7 @@ class Engine:
         self.plog(pid, "ATTENTION", message)
         log.error("position %s needs attention: %s", pid, message)
         if self.notifier is not None:
-            self.notifier.send(f"⚠️ ATTENTION position {pid}: {message}")
+            self.notifier.send(f"⚠️ ATTENTION position {pid}: {message}", ack=True)
         self.notify()
 
     # ------------------------------------------------------------------ housekeeping

@@ -82,8 +82,9 @@
 </section>
 </form>
 
-<section class="card">
+<section class="card" id="claude">
   <h2>Claude's levels for today ({{ today }})</h2>
+  {% if prefill.ce or prefill.pe %}<p class="pos"><b>Levels from Claude's link are filled in below: check them and press Save.</b></p>{% endif %}
   <p class="small">Strategy <b>claude_lv</b> buys the ATM CE when a 5-minute NIFTY candle closes above the CE level and
     the ATM PE when one closes below the PE level, for candles closing between From and To. One CE and one PE per
     plan; exits use the normal rules. Copy the numbers from Claude's plan.</p>
@@ -98,10 +99,10 @@
   {% else %}<p>No levels for today.</p>{% endif %}
   <form method="post" action="/admin/claude-plan">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <label>CE: 5m close above <input type="number" step="0.05" name="ce_above"></label>
-    <label>PE: 5m close below <input type="number" step="0.05" name="pe_below"></label>
-    <label>From <input type="time" name="from" value="09:20"></label>
-    <label>To <input type="time" name="to" value="15:00"></label>
+    <label>CE: 5m close above <input type="number" step="0.05" name="ce_above" value="{{ prefill.ce }}"></label>
+    <label>PE: 5m close below <input type="number" step="0.05" name="pe_below" value="{{ prefill.pe }}"></label>
+    <label>From <input type="time" name="from" value="{{ prefill['from'] or '09:20' }}"></label>
+    <label>To <input type="time" name="to" value="{{ prefill.to or '15:00' }}"></label>
     <button type="submit">Save levels</button>
   </form>
   {% if claude_plans %}

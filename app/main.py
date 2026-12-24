@@ -25,6 +25,7 @@ from .broker import KiteBroker
 from .charges import total as charges_total
 from .clock import Clock, ist, ist_str, to_iso
 from .config import Settings, load_settings
+from .daily import DailyRoutine
 from .db import Database
 from .engine import D, Engine
 from .instruments import DemoInstrumentSource, InstrumentResolver, KiteInstrumentSource
@@ -122,6 +123,7 @@ class AppState:
                                  settings.telegram_bot_token, settings.telegram_chat_id)
         self.engine = Engine(self.db, settings, clock, feed, self.resolver, broker,
                              notify=self.broadcaster.notify, notifier=self.notifier)
+        self.daily = None  # DailyRoutine, created after the signal runner below
         if candle_source is None and settings.market_data == "kite":
             candle_source = KiteCandleSource(_LazyKite(self.kite))
         self.signals = SignalRunner(self.db, clock, candle_source, wake=self.engine.wake,
@@ -326,15 +328,18 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
         st = AppState(settings, clock, feed, broker, instrument_source, kite_factory, candle_source)
         app.state.s = st
         bg = asyncio.create_task(st.broadcaster.run(st.snapshot))
+        st.daily = DailyRoutine(st)
         if start_engine:
             await st.engine.start()
             await st.signals.start()
+            await st.daily.start()
         log.warning("started in %s mode (market data: %s)", settings.trading_mode.upper(), settings.market_data)
         try:
             yield
         finally:
             bg.cancel()
             if start_engine:
+                await st.daily.stop()
                 await st.signals.stop()
                 await st.engine.stop()
             st.db.close()
@@ -506,6 +511,7 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
             "strategy_titles": {k: v.title for k, v in STRATEGIES.items()},
             "notify_channels": st.notifier.channels(), "notify_last": st.notifier.last,
             "claude_plans": claude_plans_today(st),
+            "prefill": {k: str(request.query_params.get(k, ""))[:10] for k in ("ce", "pe", "from", "to")},
             "today": ist(st.clock.now()).date().isoformat(),
         })
 

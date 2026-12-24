@@ -34,6 +34,10 @@ class Notifier:
         self.transport = transport
         self._tasks: set[asyncio.Task] = set()
         self.last: dict = {"at": None, "ok": None, "error": None}
+        # Telegram messages waiting for the "seen" button: key -> {"text", "sent": epoch seconds, "tries"}
+        self.pending: dict[str, dict] = {}
+        self._offset = 0
+        self._seq = 0
 
     @property
     def enabled(self) -> bool:
@@ -42,19 +46,27 @@ class Notifier:
     def channels(self) -> list[str]:
         return [n for n, v in (("WhatsApp", self.whatsapp), ("Telegram", self.telegram)) if v]
 
-    def send(self, text: str) -> None:
-        """Fire and forget from sync code; does nothing when no channel is configured or no loop runs."""
+    def send(self, text: str, ack: bool = False) -> None:
+        """Fire and forget from sync code; does nothing when no channel is configured or no loop runs.
+        ack=True adds a "seen" button on Telegram; unseen messages are sent again (see resend_unseen)."""
         if not self.enabled:
             return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        task = loop.create_task(self.send_now(text))
+        key = None
+        if ack and self.telegram:
+            self._seq += 1
+            key = f"m{self._seq}"
+            import time as _t
+
+            self.pending[key] = {"text": text, "sent": _t.time(), "tries": 1}
+        task = loop.create_task(self.send_now(text, ack_key=key))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    async def send_now(self, text: str) -> bool:
+    async def send_now(self, text: str, ack_key: str | None = None) -> bool:
         if not self.enabled:
             return False
         ok = True
@@ -73,8 +85,11 @@ class Notifier:
             if self.telegram:
                 token, chat = self.telegram
                 try:
-                    r = await client.post(f"https://api.telegram.org/bot{token}/sendMessage",
-                                          json={"chat_id": chat, "text": text})
+                    body: dict = {"chat_id": chat, "text": text}
+                    if ack_key:
+                        body["reply_markup"] = {"inline_keyboard": [[
+                            {"text": "✅ பார்த்தேன் (seen)", "callback_data": f"ack:{ack_key}"}]]}
+                    r = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json=body)
                     if r.status_code != 200:
                         ok = False
                         errors.append(f"Telegram HTTP {r.status_code}")
@@ -87,6 +102,49 @@ class Notifier:
         if errors:
             log.warning("notification not sent: %s", "; ".join(errors))
         return ok
+
+    async def poll_seen(self) -> int:
+        """Read button presses from Telegram (getUpdates, no waiting) and clear those messages. Returns count."""
+        if not self.telegram:
+            return 0
+        token, chat = self.telegram
+        cleared = 0
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
+                r = await client.get(f"https://api.telegram.org/bot{token}/getUpdates",
+                                     params={"offset": self._offset, "timeout": 0,
+                                             "allowed_updates": '["callback_query"]'})
+                if r.status_code != 200:
+                    return 0
+                for upd in r.json().get("result", []):
+                    self._offset = max(self._offset, int(upd.get("update_id", 0)) + 1)
+                    cq = upd.get("callback_query") or {}
+                    data = str(cq.get("data", ""))
+                    if str((cq.get("message") or {}).get("chat", {}).get("id")) != str(chat):
+                        continue  # only our own chat may acknowledge
+                    if data.startswith("ack:"):
+                        if self.pending.pop(data[4:], None) is not None:
+                            cleared += 1
+                        await client.post(f"https://api.telegram.org/bot{token}/answerCallbackQuery",
+                                          json={"callback_query_id": cq.get("id"), "text": "👍"})
+        except Exception as exc:  # noqa: BLE001
+            log.warning("telegram poll failed: %s", type(exc).__name__)
+        return cleared
+
+    async def resend_unseen(self, now_epoch: float, every_s: int = 600, max_tries: int = 3) -> int:
+        """Send again any message whose button was not pressed within every_s seconds, up to max_tries."""
+        sent = 0
+        for key, m in list(self.pending.items()):
+            if now_epoch - m["sent"] < every_s:
+                continue
+            if m["tries"] >= max_tries:
+                self.pending.pop(key, None)
+                continue
+            m["tries"] += 1
+            m["sent"] = now_epoch
+            await self.send_now(f"🔁 ({m['tries']}/{max_tries}) " + m["text"], ack_key=key)
+            sent += 1
+        return sent
 
     async def drain(self) -> None:
         if self._tasks:

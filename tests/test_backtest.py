@@ -15,6 +15,7 @@ from app.signals import indicators as ind
 from app.signals.strategies import (
     STRATEGIES,
     Candle,
+    DayHLC,
     StrategyDef,
     go1,
     opening_range_breakout,
@@ -315,10 +316,15 @@ def test_live_htf_variant_matches_backtest_htf_filter():
                                       max(o, px) + 4, min(o, px) - 4, px))
         day += timedelta(days=1)
     ctx = {"prev_day": {}}  # these three strategies do not use previous-day levels
-    for var, base, m in [("bollinger_htf15", "bollinger", 15), ("st_htf60", "st_int", 60),
-                         ("go1_htf15", "go1_int", 15)]:
+    from datetime import time as dtime
+    for var, base, m, extra in [("bollinger_htf15", "bollinger", 15, {}), ("st_htf60", "st_int", 60, {}),
+                                ("go1_htf15", "go1_int", 15, {}),
+                                ("cpr_am", "cpr", 15, {"entry_end": dtime(13, 0)})]:
+        if var == "cpr_am":
+            days = sorted({c.start.date() for c in candles})
+            ctx = {"prev_day": {d: DayHLC(24100.0, 23900.0, 24000.0) for d in days}}
         a = bt.simulate_strategy(var, candles, ctx, bt.Params())
-        b = bt.simulate_strategy(base, candles, ctx, bt.Params(htf_minutes=m))
+        b = bt.simulate_strategy(base, candles, ctx, bt.Params(htf_minutes=m, **extra))
         strip = lambda ts: [{k: v for k, v in t.items() if k != "strategy"} for t in ts]  # noqa: E731
         assert strip(a) == strip(b) and len(a) > 0
 
