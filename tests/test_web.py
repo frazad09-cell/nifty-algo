@@ -217,6 +217,26 @@ def test_add_and_disable_indicator(client):
     assert r.json()["status"] == "queued"
 
 
+def test_indicator_stop_pct_saved_and_validated(client):
+    csrf = login(client)
+    base = {"csrf": csrf, "lots": "1", "ind_name": ["nifty_signal"], "ind_enabled_0": "1",
+            "ind_chartink_0": "1", "ind_side_C_0": "1"}
+    client.post("/admin/settings", data={**base, "ind_stop_0": "20"})
+    ind = client.st.db.get_setting("indicators")[0]
+    assert ind["stop_pct"] == "20"
+    client.post("/admin/settings", data={**base, "ind_stop_0": "150"})
+    assert client.st.db.get_setting("indicators")[0]["stop_pct"] == "20"  # rejected, unchanged
+    client.post("/admin/settings", data={**base, "ind_stop_0": ""})
+    assert "stop_pct" not in client.st.db.get_setting("indicators")[0]
+    assert "Initial stop %" in client.get("/settings").text
+
+
+def test_go1_strategies_seeded_with_20pct_stop(client):
+    inds = {i["name"]: i for i in client.st.db.get_setting("indicators")}
+    assert inds["go1_int"]["stop_pct"] == "20" and inds["go1_htf15"]["stop_pct"] == "20"
+    assert "stop_pct" not in inds["cpr_am"]
+
+
 def test_rotate_secret(client):
     csrf = login(client)
     client.post("/admin/rotate-secret", data={"csrf": csrf})

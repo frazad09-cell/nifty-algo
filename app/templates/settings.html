@@ -54,6 +54,8 @@
       <label>Chartink scan_name must equal (optional) <input name="ind_scan_{{ i }}" value="{{ ind.chartink_scan_name }}"></label>
       <label>Chartink "stocks" must include symbol (blank = any) <input name="ind_symbol_{{ i }}" value="{{ ind.get('chartink_symbol', 'NIFTY') }}"></label>
       {% endif %}
+      <label>Initial stop % (blank = app default {{ default_stop_pct }}%)
+        <input type="number" name="ind_stop_{{ i }}" value="{{ ind.get('stop_pct', '') }}" min="1" max="100" step="0.5"></label>
       <label><input type="checkbox" name="ind_remove_{{ i }}" value="1"> Remove this indicator</label>
     </div>
   {% endfor %}

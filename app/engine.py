@@ -361,6 +361,18 @@ class Engine:
         if rows:
             self.notify()
 
+    def stop_pct_for(self, indicator: str | None) -> Decimal:
+        """Initial stop % for a strategy: its own value from Settings if set, else INITIAL_STOP_PCT."""
+        for ind in self.db.get_setting("indicators", []) or []:
+            if ind.get("name") == indicator and ind.get("stop_pct"):
+                try:
+                    v = D(ind["stop_pct"])
+                    if Decimal("1") <= v <= Decimal("100"):
+                        return v
+                except Exception:  # noqa: BLE001
+                    break
+        return self.settings.initial_stop_pct
+
     def paper_try_entry(self, p: dict, tick: Tick) -> None:
         """Fill a paper entry on the first fresh tick after the signal. By default at the LTP (what a live order
         would pay now); PAPER_ENTRY_PRICE=atp uses the day's average traded price instead."""
@@ -373,7 +385,7 @@ class Engine:
     def mark_open(self, p: dict, entry: Decimal, qty: int, at: datetime,
                   entry_order_id: str | None = None) -> strategy.TrailState | None:
         tick_size = D(p["tick_size"])
-        st = strategy.initial_state(entry, tick_size, self.settings.initial_stop_pct)
+        st = strategy.initial_state(entry, tick_size, self.stop_pct_for(p.get("indicator")))
         n = self.db.execute(
             """UPDATE positions SET status='OPEN', entry_price=?, entry_time=?, quantity=?, ltp=?, ltp_time=?,
                    peak_pnl='0', stop_price=?, stop_floor=NULL, display_target=?, updated_at=?,

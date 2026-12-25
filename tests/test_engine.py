@@ -38,6 +38,18 @@ def test_paper_entry_waits_for_first_fresh_positive_atp(tmp_path, run):
     run(go())
 
 
+def test_per_strategy_stop_pct_from_settings(tmp_path, run):
+    async def go():
+        h = Harness(tmp_path)
+        h.db.set_setting("indicators", [{"name": "nifty_signal", "enabled": True, "sides": ["C", "P"],
+                                         "chartink": True, "stop_pct": "20"}])
+        await h.signal("C")
+        await h.push(token_of(h), "100.00", atp="100.00")
+        assert D(h.pos()["stop_price"]) == D("80.00")  # own 20%, not the app default 3%
+        assert h.engine.stop_pct_for("other") == h.settings.initial_stop_pct
+    run(go())
+
+
 def test_paper_entry_at_ltp_by_default(tmp_path, run):
     async def go():
         h = Harness(tmp_path, paper_entry_price="ltp")

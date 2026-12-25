@@ -174,6 +174,15 @@ class AppState:
         if added:
             self.db.set_setting("indicators", inds)
         self.db.set_setting("internal_seeded", sorted(seeded))
+        # once: wider initial stop for the GO_1 strategies (backtest Dec 2026: 20% beat 12% in both halves,
+        # with and without time decay); the owner can change or clear it in Settings
+        if not self.db.get_setting("stop_overrides_seeded", False):
+            inds = self.db.get_setting("indicators", []) or []
+            for i in inds:
+                if i.get("internal") in ("go1_int", "go1_htf15") and not i.get("stop_pct"):
+                    i["stop_pct"] = "20"
+            self.db.set_setting("indicators", inds)
+            self.db.set_setting("stop_overrides_seeded", True)
         if self.db.get_setting("tradingview_enabled") is None:
             self.db.set_setting("tradingview_enabled", s.tradingview_enabled)
 
@@ -515,7 +524,8 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
         st = S(request)
         return templates.TemplateResponse(request, "settings.html", {
             "csrf": sess["csrf"], "mode": settings.trading_mode, "urls": st.webhook_urls(),
-            "indicators": st.indicators(), "tv_enabled": st.db.get_setting("tradingview_enabled", False),
+            "indicators": st.indicators(), "default_stop_pct": settings.initial_stop_pct,
+            "tv_enabled": st.db.get_setting("tradingview_enabled", False),
             "lots": st.db.get_setting("lots", settings.lots),
             "expiry": st.db.get_setting("option_expiry", settings.option_expiry) or "",
             "strike": st.db.get_setting("option_strike", str(settings.option_strike or "")) or "",
@@ -648,6 +658,15 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
                 "chartink_scan_name": str(form.get(f"ind_scan_{i}", "")).strip(),
                 "chartink_symbol": str(form.get(f"ind_symbol_{i}", "NIFTY")).strip().upper(),
             })
+            stop_raw = str(form.get(f"ind_stop_{i}", "")).strip()
+            if stop_raw:
+                try:
+                    stop_v = Decimal(stop_raw)
+                except Exception:  # noqa: BLE001
+                    return back(f"Not saved: stop % for {name} must be a number")
+                if not (Decimal("1") <= stop_v <= Decimal("100")):
+                    return back(f"Not saved: stop % for {name} must be 1-100")
+                indicators[-1]["stop_pct"] = str(stop_v)
             internal = str(form.get(f"ind_internal_{i}", "")).strip()
             if internal:
                 if internal not in STRATEGIES:
