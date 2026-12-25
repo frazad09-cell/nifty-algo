@@ -111,6 +111,17 @@ class SignalRunner:
     async def _fetch(self, token, start, end, interval) -> list[Candle]:
         return await asyncio.to_thread(self.source.fetch, token, start, end, interval)
 
+    async def today_breadth(self, now: datetime) -> dict:
+        """Heavyweight breadth for today's completed 15-minute blocks (8 small requests); {} on failure."""
+        from .breadth import fetch_breadth
+
+        start = ist(now).replace(hour=9, minute=15, second=0, microsecond=0)
+        try:
+            return await asyncio.to_thread(fetch_breadth, self.source, start, now)
+        except Exception as exc:  # noqa: BLE001
+            self.state["last_error"] = f"heavyweight breadth unavailable: {type(exc).__name__}"
+            return {}
+
     async def prev_day_map(self, today: date) -> dict[date, DayHLC]:
         if self._daily_cache is None or self._daily_cache[0] != today:
             now = self.clock.now()
@@ -159,6 +170,8 @@ class SignalRunner:
         self.state["last_error"] = None
         ctx = {"prev_day": await self.prev_day_map(ist(now).date()),
                "daily_levels": self.db.get_setting("daily_levels", []) or []}
+        if any("hw" in STRATEGIES[i["internal"]].needs for i in indicators):
+            ctx["hw"] = await self.today_breadth(now)
         queued = []
         for indc in indicators:
             sd = STRATEGIES[indc["internal"]]

@@ -11,6 +11,7 @@ import sqlite3
 import uuid
 from contextlib import asynccontextmanager
 from datetime import time as dt_time
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlparse
@@ -872,12 +873,19 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
                 candles, daily = await asyncio.to_thread(bt.fetch_history, st.signals.source, st.clock.now(), days)
                 if not candles:
                     raise RuntimeError("Kite returned no candles (is Kite logged in today?)")
+                extra = {}
+                if bt.needs_breadth(keys):
+                    from .signals.breadth import fetch_breadth
+
+                    now = st.clock.now()
+                    extra["hw"] = await asyncio.to_thread(fetch_breadth, st.signals.source,
+                                                          now - timedelta(days=days), now)
                 if mode == "compare":
-                    result = await asyncio.to_thread(bt.compare, candles, daily, keys, params)
+                    result = await asyncio.to_thread(bt.compare, candles, daily, keys, params, extra)
                     result.update(setup, ran_at=ist_str(to_iso(st.clock.now())))
                     st.db.set_setting("backtest_compare", result)
                 else:
-                    result = await asyncio.to_thread(bt.run, candles, daily, keys, params)
+                    result = await asyncio.to_thread(bt.run, candles, daily, keys, params, extra)
                     result.update(setup, ran_at=ist_str(to_iso(st.clock.now())))
                     st.db.set_setting("backtest_last", result)
             except Exception as exc:  # noqa: BLE001

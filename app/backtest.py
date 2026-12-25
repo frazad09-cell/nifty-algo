@@ -210,10 +210,14 @@ def summarize(key: str, trades: list[dict], extra_cost_per_trade: Decimal = Deci
     }
 
 
-def run(candles: list[Candle], daily: list[Candle], keys: list[str], p: Params) -> dict:
+def needs_breadth(keys: list[str]) -> bool:
+    return any("hw" in STRATEGIES[k].needs for k in keys if k in STRATEGIES)
+
+
+def run(candles: list[Candle], daily: list[Candle], keys: list[str], p: Params, extra_ctx: dict | None = None) -> dict:
     candles = sorted(candles, key=lambda c: c.start)
     dates = {c.start.astimezone(IST).date() for c in candles}
-    ctx = {"prev_day": prev_day_map(daily, dates)}
+    ctx = {"prev_day": prev_day_map(daily, dates), **(extra_ctx or {})}
     summary, all_trades = [], []
     for key in keys:
         trades = simulate_strategy(key, candles, ctx, p)
@@ -267,14 +271,15 @@ def _net(t: dict, extra: Decimal) -> Decimal:
     return Decimal(t["pnl"]) - Decimal(t.get("charges") or 0) - extra
 
 
-def compare(candles: list[Candle], daily: list[Candle], keys: list[str], base: Params) -> dict:
+def compare(candles: list[Candle], daily: list[Candle], keys: list[str], base: Params,
+            extra_ctx: dict | None = None) -> dict:
     """Run every strategy under each variant; net P&L for the earlier and later half of the period separately.
 
     Pick settings on the earlier half and check them on the later half without changing anything: a setting
     that is only good in one half is probably luck."""
     candles = sorted(candles, key=lambda c: c.start)
     dates = {c.start.astimezone(IST).date() for c in candles}
-    ctx = {"prev_day": prev_day_map(daily, dates)}
+    ctx = {"prev_day": prev_day_map(daily, dates), **(extra_ctx or {})}
     cut = split_date(candles)
     cut_s = cut.isoformat() if cut else "9999-12-31"
     rows = []

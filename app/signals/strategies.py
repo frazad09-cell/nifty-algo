@@ -351,6 +351,80 @@ def daily_levels(candles: list[Candle], ctx: Context) -> list[int]:
     return out
 
 
+def _blocks15(candles: list[Candle]) -> list[tuple[str, str, int, Candle]]:
+    """Group 5-minute candles into complete 15-minute blocks from 09:15.
+    Returns (day iso, block start HH:MM, index of the block's last 5m candle, block candle)."""
+    out = []
+    cur_key, group, last_i = None, [], -1
+    def flush():
+        if cur_key and len(group) == 3:
+            o, h, lo, c = group[0].open, max(g.high for g in group), min(g.low for g in group), group[-1].close
+            out.append((cur_key[0], cur_key[1], last_i, Candle(group[0].start, o, h, lo, c)))
+    for i, c in enumerate(candles):
+        t = c.start.astimezone(IST)
+        mins = (t.hour * 60 + t.minute) - (9 * 60 + 15)
+        b = 9 * 60 + 15 + (mins // 15) * 15
+        key = (t.date().isoformat(), f"{b // 60:02d}:{b % 60:02d}")
+        if key != cur_key:
+            flush()
+            cur_key, group = key, []
+        group.append(c)
+        last_i = i
+    flush()
+    return out
+
+
+def vwap_pullback(candles: list[Candle], ctx: Context, trend_pct: float = 0.0032, gap_pct: float = 0.0040,
+                  band: float = 0.0012, hw_long: float = 0.75, hw_short: float = 0.25,
+                  use_hw: bool = True) -> list[int]:
+    """'VWAP_PB' from the owner's notebook, on 15-minute blocks of NIFTY, at most one trade a day.
+
+    Trend: by 09:45 NIFTY has moved >= 0.32% from its open (or gapped >= 0.40%). Then, on a block starting
+    10:15-13:30: a pullback whose low reaches max(VWAP, EMA20) (+0.12%), closing green above VWAP, with >= 75%
+    of the 8 heavyweights above their day open -> +1; mirrored -> -1. VWAP here is the day's average typical
+    price (index candles have no volume; Kite keeps no intraday data for expired futures, and the notebook used
+    the same average for most of its history). The Bank Nifty check of the notebook is left out (NIFTY only).
+    Needs ctx["hw"] (heavyweight breadth); without it the strategy never fires. The signal is on the last
+    5-minute candle of the block, so the entry is at the next candle's open."""
+    out = [0] * len(candles)
+    hw = ctx.get("hw") or {}
+    prev = ctx.get("prev_day") or {}
+    blocks = _blocks15(candles)
+    if not blocks or (use_hw and not hw):
+        return out
+    e20 = ind.ema([b[3].close for b in blocks], 20)
+    day = None
+    for k, (d, hm, last_i, b) in enumerate(blocks):
+        if d != day:
+            day, day_open, done = d, b.open, False
+            run_hi, run_lo, tp_sum, n = b.high, b.low, 0.0, 0
+            pd_ = prev.get(date.fromisoformat(d))
+            gap = (day_open - pd_.close) / pd_.close if pd_ and pd_.close else 0.0
+        tp_sum += (b.high + b.low + b.close) / 3
+        n += 1
+        vwap = tp_sum / n
+        if hm < "09:45":  # the 09:15 and 09:30 blocks build the opening trend
+            run_hi, run_lo = max(run_hi, b.high), min(run_lo, b.low)
+            continue
+        if done or not ("10:15" <= hm <= "13:30"):
+            continue
+        r = hw.get(d, {}).get(hm) if use_hw else 0.5
+        if r is None:
+            continue
+        if not use_hw:
+            hw_long, hw_short = 0.0, 1.0
+        up = (run_hi - day_open) / day_open >= trend_pct or gap >= gap_pct
+        dn = (day_open - run_lo) / day_open >= trend_pct or gap <= -gap_pct
+        e = e20[k]
+        if e is None:
+            continue
+        if up and b.low <= max(vwap, e) * (1 + band) and b.close > b.open and b.close > vwap and r >= hw_long:
+            out[last_i], done = 1, True
+        elif dn and b.high >= min(vwap, e) * (1 - band) and b.close < b.open and b.close < vwap and r <= hw_short:
+            out[last_i], done = -1, True
+    return out
+
+
 _SESSION_OPEN_MIN = 9 * 60 + 15
 _FIVE = timedelta(minutes=5)
 
@@ -419,6 +493,7 @@ class StrategyDef:
     min_candles: int
     lookback_days: int = 7  # calendar days of 5m candles the live runner feeds this strategy
     paper_default: bool = True  # enabled in paper when first added; False = backtest first, enable in Settings
+    needs: tuple = ()  # extra data the runner/backtest must put in ctx, e.g. ("hw",) for heavyweight breadth
 
 
 STRATEGIES: dict[str, StrategyDef] = {
@@ -447,6 +522,10 @@ STRATEGIES: dict[str, StrategyDef] = {
     # picked from 4 backtests (theta included, both halves profitable): cpr + 15m trend, no entries from 13:00
     "cpr_am": StrategyDef("cpr_am", "CPR + Camarilla + Fibonacci + 15m trend, entries before 13:00 only",
                           with_entry_cutoff(with_htf(cpr_camarilla_fib, 15), "13:00"), 60, 20),
+    "vwap_pb": StrategyDef("vwap_pb", "VWAP pullback in a morning trend + 8-heavyweight breadth (15m, 1 a day)",
+                           vwap_pullback, 40, 7, False, ("hw",)),
+    "vwap_pb_nohw": StrategyDef("vwap_pb_nohw", "Same VWAP pullback without the heavyweight check (to compare)",
+                                lambda c, ctx: vwap_pullback(c, ctx, use_hw=False), 40, 7, False),
     "lvl_brk": StrategyDef("lvl_brk", "Daily breakout levels: CE above / PE below on a 5m close (set in Settings)",
                              daily_levels, 1, 7, True),
 }
