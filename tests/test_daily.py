@@ -57,8 +57,13 @@ class RecNotifier:
         return 0
 
 
+class FakeSettings:
+    notify_summary = True
+
+
 class FakeState:
     def __init__(self, t, last_candle=None, stats=None):
+        self.settings = FakeSettings()
         self.clock = FakeClock(t)
         self.db = FakeDB()
         self.signals = FakeSignals(last_candle)
@@ -119,6 +124,10 @@ def test_summary(run):
         msg = st.notifier.sent[-1]
         assert msg.startswith("📊 Today 24-Dec") and "✅ cpr_am: 1 · ₹404" in msg and "❌ go1_int" in msg
         assert "bollinger" not in msg and "Total net ₹-866" in msg
+        st2 = FakeState(at(15, 36), last_candle="24-Dec 15:25", stats=stats)
+        st2.settings.notify_summary = False
+        await DailyRoutine(st2).tick()
+        assert st2.notifier.sent == []  # summary is off unless NOTIFY_SUMMARY is set
     run(go())
 
 

@@ -464,7 +464,7 @@ class Engine:
                         (message, to_iso(self.now()), pid))
         self.plog(pid, "ATTENTION", message)
         log.error("position %s needs attention: %s", pid, message)
-        if self.notifier is not None:
+        if self.notifier is not None and getattr(self.settings, "notify_attention", False):
             self.notifier.send(f"⚠️ ATTENTION position {pid}: {message}", ack=True)
         self.notify()
 

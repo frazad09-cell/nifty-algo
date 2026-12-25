@@ -93,7 +93,9 @@ option loses very roughly Rs 10-15 a day; 2 per hour is a reasonable test value.
 
 **Phone notifications:** set `WHATSAPP_PHONE` + `WHATSAPP_APIKEY` (CallMeBot, personal use) and/or
 `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` in the env file. Every entry (with stop and target), exit and "needs
-attention" is sent; Settings has a test button. Keys stay in the env file and are never logged.
+attention" is sent; Settings has a test button. Currently only entries (no stop shown) and target exits are sent;
+"needs attention" (`NOTIFY_ATTENTION=true`, turn on before going live) and the 15:35 summary (`NOTIFY_SUMMARY=true`) are
+off by default. Keys stay in the env file and are never logged.
 
 **Daily routine (when Telegram/WhatsApp is set):** 08:55 brief (previous day, CPR, Kite login status); reminders for
 plan check-ins at 09:45, 11:00, 12:30 and 14:00 and a warning 10 minutes later if no plan was saved; a 15:35

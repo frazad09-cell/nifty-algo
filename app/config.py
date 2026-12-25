@@ -68,6 +68,8 @@ class Settings:
     whatsapp_apikey: str | None = field(default=None, repr=False)
     telegram_bot_token: str | None = field(default=None, repr=False)
     telegram_chat_id: str | None = field(default=None, repr=False)
+    notify_attention: bool = False  # phone message when a position needs attention (turn on before going live)
+    notify_summary: bool = False  # 15:35 P&L summary on the phone
 
     lots: int = 1
     product: str = "MIS"
@@ -129,6 +131,8 @@ def load_settings() -> Settings:
         whatsapp_apikey=_get("WHATSAPP_APIKEY"),
         telegram_bot_token=_get("TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=_get("TELEGRAM_CHAT_ID"),
+        notify_attention=(_get("NOTIFY_ATTENTION") or "").lower() in ("1", "true", "yes"),
+        notify_summary=(_get("NOTIFY_SUMMARY") or "").lower() in ("1", "true", "yes"),
         lots=_int("LOTS", 1),
         product=(_get("PRODUCT", "MIS") or "MIS").upper(),
         option_expiry=_get("OPTION_EXPIRY"),

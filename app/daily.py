@@ -121,7 +121,8 @@ class DailyRoutine:
                     elif hm >= miss_at:
                         self._mark(day, mkey)  # saved in time: nothing to say
 
-            if SUMMARY_AT <= hm < "16:15" and "summary" not in sent:
+            if (getattr(self.st.settings, "notify_summary", False)
+                    and SUMMARY_AT <= hm < "16:15" and "summary" not in sent):
                 self._mark(day, "summary")
                 await n.send_now(self.summary_text(now))
 
