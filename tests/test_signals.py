@@ -102,7 +102,7 @@ def test_cpr_camarilla_fib_long_and_short():
 def test_registry_has_all_internal_strategies():
     assert set(STRATEGIES) == {"macd", "bollinger", "cpr", "go1_int", "st_int", "orb_int", "cpr_pdh",
                                "bollinger_htf15", "cpr_htf15", "go1_htf15", "st_htf60",
-                               "bbkc_sqz", "magicwave", "fvg", "claude_lv", "cpr_am"}
+                               "bbkc_sqz", "magicwave", "fvg", "lvl_brk", "cpr_am"}
     assert not any(STRATEGIES[k].paper_default for k in ("bbkc_sqz", "magicwave", "fvg"))
 
 

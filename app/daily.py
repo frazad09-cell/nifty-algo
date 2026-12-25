@@ -1,4 +1,4 @@
-"""Daily Telegram/WhatsApp routine: morning brief, Claude check-in reminders, missed-plan warnings,
+"""Daily Telegram/WhatsApp routine: morning brief, plan check-in reminders, missed-plan warnings,
 "seen" button handling and the evening summary.
 
 Each message is sent at most once a day (remembered in the database, so a restart does not repeat it).
@@ -54,7 +54,7 @@ class DailyRoutine:
         return bool(last) and str(last).startswith(ist(now).strftime("%d-%b"))
 
     def plans_today(self, day: str) -> list[dict]:
-        return [p for p in self.st.db.get_setting("claude_levels", []) or [] if p.get("date") == day]
+        return [p for p in self.st.db.get_setting("daily_levels", []) or [] if p.get("date") == day]
 
     # ---------------------------------------------------------------- texts
     async def brief_text(self, now: datetime) -> str:
@@ -69,14 +69,14 @@ class DailyRoutine:
             lines.append(f"CPR {lo:,.0f}–{hi:,.0f} (pivot {p:,.0f}) · width {(hi - lo) / p * 100:.2f}%")
         kite_ok = self.st.kite.logged_in_today()
         lines.append("✅ Kite logged in" if kite_ok else f"⚠️ Kite login needed: {SITE}/settings")
-        lines.append("⏰ Claude plans at 09:45 · 11:00 · 12:30 · 14:00")
+        lines.append("⏰ Plans at 09:45 · 11:00 · 12:30 · 14:00")
         return "\n".join(lines)
 
     def summary_text(self, now: datetime) -> str:
         rows = [r for r in self.st.strategy_stats() if int(r.get("today_trades") or 0) > 0]
         head = f"📊 Today {ist(now).strftime('%d-%b')} (paper)"
         if not rows:
-            return head + "\nNo trades today.\n👉 Send Claude: review"
+            return head + "\nNo trades today.\n👉 Review time"
         total = Decimal(0)
         lines = [head]
         for r in sorted(rows, key=lambda r: Decimal(r.get("today_net") or 0), reverse=True):
@@ -85,7 +85,7 @@ class DailyRoutine:
             icon = "✅" if net > 0 else "❌" if net < 0 else "⚪"
             lines.append(f"{icon} {r['indicator']}: {r['today_trades']} · ₹{net:,.0f}")
         lines.append(f"Total net ₹{total:,.0f} (after charges)")
-        lines.append("👉 Send Claude: review")
+        lines.append("👉 Review time")
         return "\n".join(lines)
 
     # ---------------------------------------------------------------- one tick
@@ -110,14 +110,14 @@ class DailyRoutine:
                 slot_end = (datetime.strptime(slot, "%H:%M") + timedelta(minutes=30)).strftime("%H:%M")
                 if slot <= hm < slot_end and key not in sent:
                     self._mark(day, key)
-                    await n.send_now(f"⏰ {slot} Claude plan time\n👉 Open Claude and send: plan")
+                    await n.send_now(f"⏰ {slot} plan time")
                 miss_at = (datetime.strptime(slot, "%H:%M") + timedelta(minutes=MISSED_AFTER_MIN)).strftime("%H:%M")
                 mkey = f"missed {slot}"
                 if miss_at <= hm < slot_end and mkey not in sent:
                     saved = [p for p in self.plans_today(day) if p.get("saved_at", "") >= slot]
                     if not saved:
                         self._mark(day, mkey)
-                        await n.send_now(f"⚠️ {slot} plan not saved yet\n👉 Claude: plan → tap the link → Save")
+                        await n.send_now(f"⚠️ {slot} plan not saved yet")
                     elif hm >= miss_at:
                         self._mark(day, mkey)  # saved in time: nothing to say
 

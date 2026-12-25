@@ -399,3 +399,16 @@ def test_breakeven_from_a_higher_profit():
     assert ev3.state.stop_floor == 0 and ev3.state.stop_price == D("120")
     labels = [lbl for lbl, _ in bt.compare_variants(bt.Params(initial_stop_pct=D("10")))]
     assert "Stop 20%" in labels and "Break-even stop from Rs 700 profit" in labels
+
+
+def test_no_initial_stop_keeps_the_trade_until_trailing_or_square_off(monkeypatch):
+    t0 = datetime(2026, 12, 14, 9, 15, tzinfo=IST)
+    closes = [24000] * 4 + [23975] + [23900] * 70  # dips past the 10% stop, then falls further
+    candles = [Candle(t0 + timedelta(minutes=5 * i), c, c + 1, c - 1, c) for i, c in enumerate(closes)]
+    states = [0, 1] + [1] * 73
+    monkeypatch.setitem(STRATEGIES, "t", StrategyDef("t", "test", lambda cs, ctx: list(states), 0))
+    with_stop = bt.simulate_strategy("t", candles, {}, bt.Params(initial_stop_pct=D("10")))
+    no_stop = bt.simulate_strategy("t", candles, {}, bt.Params(initial_stop_pct=D("100")))
+    assert with_stop[0]["reason"] == "STOP_LOSS"
+    assert no_stop[0]["reason"] == "SQUARE_OFF" and D(no_stop[0]["pnl"]) < D(with_stop[0]["pnl"])
+    assert "No initial stop (trailing floors only)" in [lbl for lbl, _ in bt.compare_variants(bt.Params())]

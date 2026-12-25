@@ -163,7 +163,7 @@ def entry_text(p: dict, entry: Decimal, qty: int, stop: Decimal, at_hhmm: str) -
     mode = "PAPER" if p.get("mode") == "paper" else "LIVE"
     icon = "🟢" if str(p.get("tradingsymbol", "")).endswith("CE") else "🔴"
     return (f"{icon} {mode} BUY {p.get('tradingsymbol')} @ {_rs(entry)}\n"
-            f"SL {_rs(stop)} | Target {_rs(target)} (₹2,000)\n"
+            f"Target {_rs(target)} (₹2,000)\n"
             f"Strategy {p.get('indicator')} | qty {qty} | {at_hhmm}")
 
 

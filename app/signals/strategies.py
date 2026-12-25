@@ -322,12 +322,12 @@ def fvg_retest(candles: list[Candle], ctx: Context, min_score: int = 3, start: i
     return out
 
 
-def claude_levels(candles: list[Candle], ctx: Context) -> list[int]:
-    """Levels from Claude's daily plan (saved in Settings): +1 on the first 5-minute candle that closes above
+def daily_levels(candles: list[Candle], ctx: Context) -> list[int]:
+    """Daily breakout levels (saved in Settings): +1 on the first 5-minute candle that closes above
     ce_above, -1 on the first that closes below pe_below, counting only candles whose close time falls inside
     the plan's [from, to] window. At most one CE and one PE per plan. Without saved levels it never fires
     (so it does nothing in backtests)."""
-    plans = ctx.get("claude_levels") or []
+    plans = ctx.get("daily_levels") or []
     out = [0] * len(candles)
     if not plans:
         return out
@@ -447,8 +447,8 @@ STRATEGIES: dict[str, StrategyDef] = {
     # picked from 4 backtests (theta included, both halves profitable): cpr + 15m trend, no entries from 13:00
     "cpr_am": StrategyDef("cpr_am", "CPR + Camarilla + Fibonacci + 15m trend, entries before 13:00 only",
                           with_entry_cutoff(with_htf(cpr_camarilla_fib, 15), "13:00"), 60, 20),
-    "claude_lv": StrategyDef("claude_lv", "Claude's daily levels: CE above / PE below on a 5m close (set in Settings)",
-                             claude_levels, 1, 7, True),
+    "lvl_brk": StrategyDef("lvl_brk", "Daily breakout levels: CE above / PE below on a 5m close (set in Settings)",
+                             daily_levels, 1, 7, True),
 }
 
 

@@ -140,6 +140,21 @@ class AppState:
                 "tradingview": s.tradingview_enabled, "sides": ["C", "P"], "chartink_scan_name": "",
                 "chartink_symbol": "NIFTY",
             }])
+        # one-time rename of the daily-levels strategy (old key claude_lv, old setting claude_levels)
+        old_inds = self.db.get_setting("indicators", []) or []
+        if any(i.get("internal") == "claude_" + "lv" for i in old_inds):
+            for i in old_inds:
+                if i.get("internal") == "claude_" + "lv":
+                    i["internal"] = "lvl_brk"
+                    if i.get("name") == "claude_" + "lv":
+                        i["name"] = "lvl_brk"
+            self.db.set_setting("indicators", old_inds)
+            seeded_old = set(self.db.get_setting("internal_seeded", []) or [])
+            if "claude_" + "lv" in seeded_old:
+                self.db.set_setting("internal_seeded", sorted((seeded_old - {"claude_" + "lv"}) | {"lvl_brk"}))
+        if self.db.get_setting("claude_" + "levels") is not None:
+            self.db.set_setting("daily_levels", self.db.get_setting("claude_" + "levels"))
+            self.db.set_setting("claude_" + "levels", None)
         # internal strategies (computed from Kite candles); added once, then managed in Settings
         inds = self.db.get_setting("indicators", [])
         names = {i["name"] for i in inds}
@@ -510,7 +525,7 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
             "stats_since": st.db.get_setting("stats_since") or "",
             "strategy_titles": {k: v.title for k, v in STRATEGIES.items()},
             "notify_channels": st.notifier.channels(), "notify_last": st.notifier.last,
-            "claude_plans": claude_plans_today(st),
+            "level_plans": plans_today(st),
             "prefill": {k: str(request.query_params.get(k, ""))[:10] for k in ("ce", "pe", "from", "to")},
             "today": ist(st.clock.now()).date().isoformat(),
         })
@@ -653,19 +668,19 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
         ok = await st.notifier.send_now("✅ NIFTY algo: test message. Trade alerts will arrive here.")
         return back("Test message sent" if ok else f"Test message failed: {st.notifier.last.get('error')}")
 
-    @app.post("/admin/claude-plan")
-    async def claude_plan(request: Request):
-        """Levels from Claude's daily plan: the 'claude_lv' strategy buys CE on a 5-minute close above
+    @app.post("/admin/levels")
+    async def levels_plan(request: Request):
+        """Daily breakout levels: the 'lvl_brk' strategy buys CE on a 5-minute close above
         ce_above and PE on a close below pe_below, only for candles that close inside [from, to]."""
         if not await require_csrf(request):
             return JSONResponse({"error": "forbidden"}, status_code=403)
         st = S(request)
         form = await request.form()
         today = ist(st.clock.now()).date().isoformat()
-        plans = [p for p in st.db.get_setting("claude_levels", []) or [] if p.get("date", "") >= today]
+        plans = [p for p in st.db.get_setting("daily_levels", []) or [] if p.get("date", "") >= today]
         if form.get("clear") == "1":
-            st.db.set_setting("claude_levels", [p for p in plans if p.get("date") != today])
-            return back("Today's Claude levels removed")
+            st.db.set_setting("daily_levels", [p for p in plans if p.get("date") != today])
+            return back("Today's levels removed")
         try:
             def num(name):
                 raw = str(form.get(name, "")).strip()
@@ -691,13 +706,13 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
             return back(f"Not saved: {exc}")
         plans.append({"date": today, "from": frm, "to": to, "ce_above": ce, "pe_below": pe,
                       "saved_at": ist(st.clock.now()).strftime("%H:%M")})
-        st.db.set_setting("claude_levels", plans)
-        text = (f"🧭 Claude levels {frm}-{to}: "
+        st.db.set_setting("daily_levels", plans)
+        text = (f"🧭 Levels {frm}-{to}: "
                 + (f"CE if 5m close > {ce:,.2f}" if ce else "")
                 + (" | " if ce and pe else "")
                 + (f"PE if 5m close < {pe:,.2f}" if pe else ""))
         st.notifier.send(text)
-        return back("Claude levels saved")
+        return back("Levels saved")
 
     @app.post("/admin/check-ip")
     async def check_ip(request: Request):
@@ -792,8 +807,8 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
             premium = Decimal(str(form.get("premium", "120")))
             delta = Decimal(str(form.get("delta", "0.5")))
             stop_pct = Decimal(str(form.get("stop_pct") or settings.initial_stop_pct))
-            if not (Decimal("1") <= stop_pct <= Decimal("30")):
-                raise ValueError("initial stop must be 1-30%")
+            if not (Decimal("1") <= stop_pct <= Decimal("100")):
+                raise ValueError("initial stop must be 1-100%")
             cooldown = int(form.get("cooldown") or "0")
             if not (0 <= cooldown <= 120):
                 raise ValueError("cooldown must be 0-120 minutes")
@@ -918,9 +933,9 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
     return app
 
 
-def claude_plans_today(st) -> list[dict]:
+def plans_today(st) -> list[dict]:
     today = ist(st.clock.now()).date().isoformat()
-    return [p for p in st.db.get_setting("claude_levels", []) or [] if p.get("date") == today]
+    return [p for p in st.db.get_setting("daily_levels", []) or [] if p.get("date") == today]
 
 
 def app_factory() -> FastAPI:

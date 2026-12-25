@@ -96,14 +96,14 @@ option loses very roughly Rs 10-15 a day; 2 per hour is a reasonable test value.
 attention" is sent; Settings has a test button. Keys stay in the env file and are never logged.
 
 **Daily routine (when Telegram/WhatsApp is set):** 08:55 brief (previous day, CPR, Kite login status); reminders for
-Claude's check-ins at 09:45, 11:00, 12:30 and 14:00 and a warning 10 minutes later if no plan was saved; a 15:35
+plan check-ins at 09:45, 11:00, 12:30 and 14:00 and a warning 10 minutes later if no plan was saved; a 15:35
 summary of the day. Entry, exit and attention messages carry a "seen" button on Telegram and are sent again every 10
 minutes (3 times at most) until it is pressed. Nothing after the open is sent on a day without NIFTY candles.
 
 **`cpr_am`:** cpr + 15-minute trend filter, entries only on candles closing before 13:00 (the setting that held up in
 every backtest, with time decay, in both halves).
 
-**Claude's levels (`claude_lv`):** Settings → "Claude's levels for today": CE level, PE level and a time window. The
+**Daily breakout levels (`lvl_brk`):** Settings → "Breakout levels for today": CE level, PE level and a time window. The
 strategy buys the ATM CE on the first 5-minute close above the CE level and the ATM PE on the first close below the
 PE level inside the window (one each per saved plan); exits use the normal rules.
 

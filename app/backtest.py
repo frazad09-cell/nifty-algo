@@ -247,6 +247,7 @@ def compare_variants(base: Params) -> list[tuple[str, Params]]:
 
     for sp in (Decimal("8"), Decimal("12"), Decimal("15"), Decimal("20")):
         add(f"Stop {sp}%", initial_stop_pct=sp, atr_stop_mult=0)
+    add("No initial stop (trailing floors only)", initial_stop_pct=Decimal("100"), atr_stop_mult=0)
     for m in (0, 15, 60):
         add("Trend filter off" if m == 0 else f"Trend filter {m}m", htf_minutes=m)
     add("Entries 09:30-14:30 only", entry_start=max(base.entry_start, time(9, 30)),

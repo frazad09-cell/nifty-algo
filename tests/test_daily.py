@@ -92,12 +92,12 @@ def test_brief_once_and_reminders_only_on_market_days(run):
         assert len(st.notifier.sent) == 1
         st.signals.state["last_candle"] = "24-Dec 09:40"
         await d.tick()
-        assert st.notifier.sent[-1].startswith("⏰ 09:45 Claude plan time")
+        assert st.notifier.sent[-1].startswith("⏰ 09:45 plan time")
         st.clock.t = at(9, 56)  # 10 minutes later, nothing saved -> warning, once
         await d.tick()
         await d.tick()
         assert st.notifier.sent[-1].startswith("⚠️ 09:45 plan not saved") and len(st.notifier.sent) == 3
-        st.db.s["claude_levels"] = [{"date": "2026-12-24", "saved_at": "11:03"}]
+        st.db.s["daily_levels"] = [{"date": "2026-12-24", "saved_at": "11:03"}]
         st.clock.t = at(11, 1)
         await d.tick()
         st.clock.t = at(11, 12)

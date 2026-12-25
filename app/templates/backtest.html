@@ -60,7 +60,7 @@
     <label>Assumed ATM premium at entry (₹) <input type="number" name="premium" value="120" min="10" max="1000" step="1"></label>
     <label>Time decay: premium lost per hour held (₹ per unit; 0 = ignored; a weekly ATM option loses roughly ₹10–15 a day, i.e. try 2) <input type="number" name="theta" value="0" min="0" max="20" step="0.5"></label>
     <label>Assumed option delta <input type="number" name="delta" value="0.5" min="0.1" max="1" step="0.05"></label>
-    <label>Initial stop-loss (% of entry premium; the app uses {{ settings_stop_pct }}%) <input type="number" name="stop_pct" value="{{ settings_stop_pct }}" min="1" max="30" step="0.5"></label>
+    <label>Initial stop-loss (% of entry premium; the app uses {{ settings_stop_pct }}%; 100 = no initial stop, only the trailing floors) <input type="number" name="stop_pct" value="{{ settings_stop_pct }}" min="1" max="100" step="0.5"></label>
     <fieldset><legend>Filters to test (0 / Off = not used)</legend>
     <label>Trade only when ADX(14) is at least (skips sideways markets; try 20 or 25) <input type="number" name="adx_min" value="0" min="0" max="60" step="1"></label>
     <label>Trade only with the higher-timeframe trend (close vs EMA20) <select name="htf"><option value="0">Off</option><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">60 minutes</option></select></label>
@@ -82,7 +82,7 @@
     <button type="submit" name="mode" value="single" {{ 'disabled' if not available }}>Run backtest</button>
     <button type="submit" name="mode" value="compare" {{ 'disabled' if not available }}>Compare settings</button>
     <p class="small"><b>Compare settings</b> runs the settings above as the baseline, then changes one thing at a time
-      (stop 8/12/15/20%, trend filter off/15m/60m, entry hours, max trades a day, skip Tuesday, break-even stop from ₹700/₹800
+      (stop 8/12/15/20%, no initial stop, trend filter off/15m/60m, entry hours, max trades a day, skip Tuesday, break-even stop from ₹700/₹800
       profit instead of ₹500, 30-min cooldown) for every
       ticked strategy, and splits net P&amp;L into the earlier and later half of the period. Choose with the earlier
       half, then check the later half without changing anything; a setting that wins in only one half is probably
