@@ -81,6 +81,7 @@ def test_engine_sends_entry_and_exit_messages(tmp_path, run):
         await h.push(t, "87")
         assert h.pos()["status"] == "CLOSED"
         assert len(fake.sent) == 1  # stop-loss exits are not sent (owner's choice)
+        h.clock.advance(300)
         await h.signal("C")
         t2 = h.pos()["instrument_token"]
         await h.push(t2, "100")
@@ -89,11 +90,27 @@ def test_engine_sends_entry_and_exit_messages(tmp_path, run):
         import dataclasses
 
         h.engine.settings = dataclasses.replace(h.engine.settings, notify_exits=True)
+        h.clock.advance(300)
         await h.signal("C")
         t3 = h.pos()["instrument_token"]
         await h.push(t3, "100")
         await h.push(t3, "131")
         assert len(fake.sent) == 4 and fake.sent[3].startswith("✅ PAPER EXIT") and "TARGET" in fake.sent[3]
+    run(go())
+
+
+def test_one_buy_message_per_contract_and_minute(tmp_path, run):
+    async def go():
+        h = Harness(tmp_path, paper_entry_price="ltp")
+        fake = FakeNotifier()
+        h.engine.notifier = fake
+        await h.signal("C", indicator="a")
+        await h.signal("C", indicator="b")  # second strategy, same contract, same candle
+        t = h.pos()["instrument_token"]
+        await h.push(t, "100")
+        assert len(fake.sent) == 1 and "PAPER BUY" in fake.sent[0]
+        rows = h.db.all("SELECT status FROM positions")
+        assert [r["status"] for r in rows] == ["OPEN", "OPEN"]  # both paper trades still run
     run(go())
 
 
