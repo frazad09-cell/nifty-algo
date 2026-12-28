@@ -59,6 +59,7 @@ class RecNotifier:
 
 class FakeSettings:
     notify_summary = True
+    notify_daily = True
 
 
 class FakeState:
@@ -161,4 +162,16 @@ def test_seen_button_and_resend(run):
         await n.resend_unseen(start + 1300)
         await n.resend_unseen(start + 2000)  # third try was the last: dropped
         assert n.pending == {}
+    run(go())
+
+
+def test_daily_messages_off_by_default(run):
+    async def go():
+        st = FakeState(at(9, 0))
+        st.settings.notify_daily = False  # NOTIFY_DAILY not set: the group only gets trade alerts
+        await DailyRoutine(st).tick()
+        st2 = FakeState(at(9, 46), last_candle="24-Dec 09:40")
+        st2.settings.notify_daily = False
+        await DailyRoutine(st2).tick()
+        assert st.notifier.sent == [] and st2.notifier.sent == []
     run(go())

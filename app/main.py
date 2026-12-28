@@ -731,7 +731,8 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
                 + (f"CE if 5m close > {ce:,.2f}" if ce else "")
                 + (" | " if ce and pe else "")
                 + (f"PE if 5m close < {pe:,.2f}" if pe else ""))
-        st.notifier.send(text)
+        if settings.notify_daily:
+            st.notifier.send(text)
         return back("Levels saved")
 
     @app.post("/admin/check-ip")

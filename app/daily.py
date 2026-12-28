@@ -99,12 +99,13 @@ class DailyRoutine:
             return
         day, hm = t.date().isoformat(), t.strftime("%H:%M")
         sent = self._sent(day)
+        daily = getattr(self.st.settings, "notify_daily", False)
 
-        if BRIEF_AT <= hm < "09:15" and "brief" not in sent:
+        if daily and BRIEF_AT <= hm < "09:15" and "brief" not in sent:
             self._mark(day, "brief")
             await n.send_now(await self.brief_text(now))
 
-        if self.market_open_today(now):
+        if daily and self.market_open_today(now):
             for slot in CHECKINS:
                 key = f"remind {slot}"
                 slot_end = (datetime.strptime(slot, "%H:%M") + timedelta(minutes=30)).strftime("%H:%M")
@@ -121,6 +122,7 @@ class DailyRoutine:
                     elif hm >= miss_at:
                         self._mark(day, mkey)  # saved in time: nothing to say
 
+        if self.market_open_today(now):
             if (getattr(self.st.settings, "notify_summary", False)
                     and SUMMARY_AT <= hm < "16:15" and "summary" not in sent):
                 self._mark(day, "summary")
