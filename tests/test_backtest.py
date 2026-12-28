@@ -340,6 +340,23 @@ def test_skip_tuesday_and_entry_window(monkeypatch):
     assert bt.simulate_strategy("t", candles, {}, bt.Params(entry_start=t(9, 30))) == []  # signal at 09:25 close
 
 
+def test_big_signal_candle_and_vix_filters(monkeypatch):
+    tue = datetime(2026, 12, 15, 9, 15, tzinfo=IST)
+    candles = [Candle(tue + timedelta(minutes=5 * i), 24000, 24003, 23997, 24000) for i in range(75)]
+    candles[1] = Candle(candles[1].start, 24000, 24070, 23990, 24060)  # signal candle: 80 points = 0.33%
+    states = [0, 1] + [1] * 73
+    monkeypatch.setitem(STRATEGIES, "t", StrategyDef("t", "test", lambda cs, ctx: list(states), 0))
+    assert len(bt.simulate_strategy("t", candles, {}, bt.Params(max_signal_candle_pct=0.4))) == 1
+    assert bt.simulate_strategy("t", candles, {}, bt.Params(max_signal_candle_pct=0.3)) == []
+    d = tue.date()
+    assert len(bt.simulate_strategy("t", candles, {"vix": {d: 13.5}}, bt.Params(min_vix=13))) == 1
+    assert bt.simulate_strategy("t", candles, {"vix": {d: 12.4}}, bt.Params(min_vix=13)) == []
+    assert bt.simulate_strategy("t", candles, {}, bt.Params(min_vix=13)) == []  # no VIX data: no trade
+    labels = [lbl for lbl, _ in bt.compare_variants(bt.Params(), has_vix=True)]
+    assert "India VIX at open >= 13" in labels and "Skip if the signal candle is bigger than 0.2%" in labels
+    assert not any("VIX" in lbl for lbl, _ in bt.compare_variants(bt.Params()))
+
+
 def test_compare_variants_change_one_thing_and_split_halves(monkeypatch):
     base = bt.Params(initial_stop_pct=D("10"), htf_minutes=15, max_trades_per_day=3)
     labels = [lbl for lbl, _ in bt.compare_variants(base)]

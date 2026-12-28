@@ -894,6 +894,9 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
                 if not candles:
                     raise RuntimeError("Kite returned no candles (is Kite logged in today?)")
                 extra = {}
+                vix = await asyncio.to_thread(bt.fetch_vix, st.signals.source, st.clock.now(), days)
+                if vix:
+                    extra["vix"] = vix
                 if bt.needs_breadth(keys):
                     from .signals.breadth import fetch_breadth
 

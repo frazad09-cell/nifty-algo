@@ -47,6 +47,8 @@ class Params:
     theta_per_hour: Decimal = Decimal("0")  # premium lost per hour held (time decay), Rs per unit; 0 = ignored
     breakeven_at: Decimal = Decimal("500")  # peak P&L at which the stop moves to break-even (live rule: 500)
     skip_weekdays: frozenset = frozenset()  # no new entries on these weekdays (0=Mon ... 1=Tue = NIFTY expiry)
+    max_signal_candle_pct: float = 0  # skip a signal whose 5m candle range (high-low) is above this % of price
+    min_vix: float = 0  # trade only on days when India VIX opened at or above this (needs ctx["vix"])
 
     @property
     def qty(self) -> int:
@@ -155,6 +157,12 @@ def simulate_strategy(key: str, candles: list[Candle], ctx: dict, p: Params) -> 
                 continue
             if htf is not None and htf[i] != sig:
                 continue
+            if p.max_signal_candle_pct and (c.high - c.low) * 100 / c.close > p.max_signal_candle_pct:
+                continue  # the move already happened inside the signal candle: entering now chases it
+            if p.min_vix:
+                v = (ctx.get("vix") or {}).get(d)
+                if v is None or v < p.min_vix:
+                    continue
             stop_pct = p.initial_stop_pct
             if atr_s is not None:
                 # stop distance in index points -> premium points via delta -> % of entry premium, kept 2-25%
@@ -237,7 +245,7 @@ def split_date(candles: list[Candle]) -> date | None:
     return dates[len(dates) // 2] if len(dates) >= 2 else None
 
 
-def compare_variants(base: Params) -> list[tuple[str, Params]]:
+def compare_variants(base: Params, has_vix: bool = False) -> list[tuple[str, Params]]:
     """Baseline plus one change at a time. A short, fixed list (not every combination) on purpose: the more
     settings you try on the same history, the more likely one looks good by luck."""
     from dataclasses import replace
@@ -264,6 +272,11 @@ def compare_variants(base: Params) -> list[tuple[str, Params]]:
     for be in (Decimal("700"), Decimal("800")):
         add(f"Break-even stop from Rs {be} profit", breakeven_at=be)
     add("Cooldown 30 min after a loss", cooldown_after_loss_min=max(base.cooldown_after_loss_min, 30))
+    for pct in (0.2, 0.3):
+        add(f"Skip if the signal candle is bigger than {pct}%", max_signal_candle_pct=pct)
+    if has_vix:
+        for v in (12, 13, 14):
+            add(f"India VIX at open >= {v}", min_vix=v)
     return out
 
 
@@ -285,7 +298,7 @@ def compare(candles: list[Candle], daily: list[Candle], keys: list[str], base: P
     rows = []
     for key in keys:
         base_total = None
-        for label, p in compare_variants(base):
+        for label, p in compare_variants(base, bool(ctx.get("vix"))):
             trades = simulate_strategy(key, candles, ctx, p)
             summ = summarize(key, trades, p.extra_cost_per_trade)
             early = sum((_net(t, p.extra_cost_per_trade) for t in trades if t["entry_time"][:10] < cut_s), Decimal(0))
@@ -304,6 +317,18 @@ def compare(candles: list[Candle], daily: list[Candle], keys: list[str], base: P
     last = candles[-1].start.astimezone(IST).strftime("%d-%b-%Y") if candles else ""
     return {"rows": rows, "from": first, "to": last, "sessions": len(dates),
             "split": cut.strftime("%d-%b-%Y") if cut else "", "variants": [v[0] for v in compare_variants(base)]}
+
+
+INDIA_VIX_TOKEN = 264969
+
+
+def fetch_vix(source, now: datetime, days: int) -> dict[date, float]:
+    """India VIX opening value per day (one daily-candle request); {} if Kite does not return it."""
+    try:
+        rows = source.fetch(INDIA_VIX_TOKEN, now - timedelta(days=days + 5), now, "day")
+    except Exception:  # noqa: BLE001
+        return {}
+    return {c.start.astimezone(IST).date(): float(c.open) for c in rows}
 
 
 def fetch_history(source, now: datetime, days: int) -> tuple[list[Candle], list[Candle]]:
