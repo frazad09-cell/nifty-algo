@@ -54,6 +54,7 @@ def test_message_texts():
     p = {"mode": "paper", "tradingsymbol": "NIFTY26DEC25350PE", "indicator": "lvl_brk", "tick_size": "0.05"}
     t = entry_text(p, D("143.45"), 65, D("126.25"), "10:25")
     assert "🔴 PAPER BUY NIFTY26DEC25350PE @ ₹143.45" in t and "SL" not in t and "Target ₹174.25" in t
+    assert "lvl_brk" not in t and "Strategy" not in t
     e = exit_text(p, D("174.30"), D("2002.00"), "TARGET", "10:40")
     assert e.startswith("✅ PAPER EXIT") and "+₹2,002" in e
     assert exit_text(p, D("126.25"), D("-1124"), "STOP_LOSS", "10:30").startswith("❌")
@@ -84,7 +85,15 @@ def test_engine_sends_entry_and_exit_messages(tmp_path, run):
         t2 = h.pos()["instrument_token"]
         await h.push(t2, "100")
         await h.push(t2, "131")  # +2,015 -> target
-        assert len(fake.sent) == 3 and fake.sent[2].startswith("✅ PAPER EXIT") and "TARGET" in fake.sent[2]
+        assert len(fake.sent) == 2 and "PAPER BUY" in fake.sent[1]  # target exit not sent by default
+        import dataclasses
+
+        h.engine.settings = dataclasses.replace(h.engine.settings, notify_exits=True)
+        await h.signal("C")
+        t3 = h.pos()["instrument_token"]
+        await h.push(t3, "100")
+        await h.push(t3, "131")
+        assert len(fake.sent) == 4 and fake.sent[3].startswith("✅ PAPER EXIT") and "TARGET" in fake.sent[3]
     run(go())
 
 

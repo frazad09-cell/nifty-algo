@@ -455,7 +455,8 @@ class Engine:
         ).rowcount
         if n:
             self.plog(pid, "EXIT", f"reason={reason} price={exit_price} pnl={pnl}")
-            if reason == "TARGET":  # owner's choice: phone messages for entries and targets only
+            # owner's choice: the group gets BUY messages (with the target price) only; exits only with NOTIFY_EXITS
+            if reason == "TARGET" and getattr(self.settings, "notify_exits", False):
                 self._phone(exit_text, p, exit_price, pnl, reason, ist(at).strftime("%H:%M"))
             self.feed.unsubscribe([p["instrument_token"]])
             self.notify()
