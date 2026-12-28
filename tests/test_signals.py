@@ -210,6 +210,19 @@ def test_runner_queues_internal_alert_once(tmp_path, run):
     run(go())
 
 
+def test_runner_vix_floor_blocks_auto_strategies(tmp_path, run):
+    async def go():
+        for vix, floor, expect in ((12.6, 13, 0), (13.4, 13, 1), (12.6, 0, 1)):
+            h, r, src = runner_setup(tmp_path / f"{vix}-{floor}", RISING, NOW)
+            orig = src.fetch
+            src.fetch = lambda tok, a, b, iv, orig=orig, vix=vix: (
+                [Candle(DAY.replace(hour=9, minute=15), vix, vix, vix, vix)] if tok == SignalRunner.VIX_TOKEN
+                else orig(tok, a, b, iv))
+            h.db.set_setting("min_vix", floor)
+            assert len(await r.run_once()) == expect, (vix, floor)
+    run(go())
+
+
 def test_runner_alert_flows_into_paper_position(tmp_path, run):
     async def go():
         h, r, _ = runner_setup(tmp_path, RISING, NOW)

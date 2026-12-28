@@ -77,6 +77,8 @@
 <section class="card">
   <h2>Contract</h2>
   <label>Lots per trade <input type="number" name="lots" min="1" max="10" value="{{ lots }}"></label>
+  <label>India VIX floor: no auto-strategy entries on days when VIX opens below this (0 = off; your daily levels are not affected)
+    <input type="number" name="min_vix" min="0" max="40" step="0.5" value="{{ min_vix }}"></label>
   <label>Expiry override (YYYY-MM-DD, blank = nearest unexpired) <input name="expiry" value="{{ expiry }}"></label>
   <label>Strike override (blank = nearest to fresh spot) <input name="strike" value="{{ strike }}"></label>
   <label>Strategy performance counts trades from (YYYY-MM-DD, blank = all) <input name="stats_since" value="{{ stats_since }}"></label>

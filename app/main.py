@@ -527,6 +527,7 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
             "indicators": st.indicators(), "default_stop_pct": settings.initial_stop_pct,
             "tv_enabled": st.db.get_setting("tradingview_enabled", False),
             "lots": st.db.get_setting("lots", settings.lots),
+            "min_vix": st.db.get_setting("min_vix", 0) or 0,
             "expiry": st.db.get_setting("option_expiry", settings.option_expiry) or "",
             "strike": st.db.get_setting("option_strike", str(settings.option_strike or "")) or "",
             "kite": {"configured": st.kite.configured, "logged_in": st.kite.logged_in_today(),
@@ -634,6 +635,13 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None, fee
                 _date.fromisoformat(stats_since)
             except ValueError:
                 return back("Not saved: performance start date must be YYYY-MM-DD")
+        try:
+            min_vix = float(str(form.get("min_vix", "") or "0"))
+        except ValueError:
+            return back("Not saved: VIX floor must be a number")
+        if not (0 <= min_vix <= 40):
+            return back("Not saved: VIX floor must be 0-40")
+        st.db.set_setting("min_vix", min_vix)
         st.db.set_setting("stats_since", stats_since)
         st.db.set_setting("lots", lots)
         st.db.set_setting("option_expiry", expiry)

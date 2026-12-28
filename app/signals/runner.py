@@ -122,6 +122,40 @@ class SignalRunner:
             self.state["last_error"] = f"heavyweight breadth unavailable: {type(exc).__name__}"
             return {}
 
+    # strategies that are not filtered by the VIX floor (the owner's daily levels)
+    VIX_EXEMPT = frozenset({"lvl_brk"})
+    VIX_TOKEN = 264969
+
+    async def vix_open(self, now: datetime) -> float | None:
+        """India VIX at today's open (first 5-minute candle), fetched once a day; None if unavailable."""
+        today = ist(now).date()
+        cache = getattr(self, "_vix_cache", None)
+        if cache and cache[0] == today and cache[1] is not None:
+            return cache[1]
+        start = ist(now).replace(hour=9, minute=15, second=0, microsecond=0)
+        try:
+            rows = await self._fetch(self.VIX_TOKEN, start, now, "5minute")
+        except Exception:  # noqa: BLE001
+            rows = []
+        v = float(sorted(rows, key=lambda c: c.start)[0].open) if rows else None
+        self._vix_cache = (today, v)
+        self.state["vix_open"] = v
+        return v
+
+    async def vix_allows(self, strategy_key: str, now: datetime) -> bool:
+        """VIX floor from Settings (0 = off): no auto-strategy entries on days when India VIX opened below it."""
+        floor = float(self.db.get_setting("min_vix", 0) or 0)
+        if floor <= 0 or strategy_key in self.VIX_EXEMPT:
+            return True
+        v = await self.vix_open(now)
+        if v is None:
+            self.state["last_error"] = "India VIX not available: VIX floor blocks auto-strategy entries"
+            return False
+        if v < floor:
+            self.state["vix_blocked"] = f"VIX {v:.2f} < {floor:g}"
+            return False
+        return True
+
     async def prev_day_map(self, today: date) -> dict[date, DayHLC]:
         if self._daily_cache is None or self._daily_cache[0] != today:
             now = self.clock.now()
@@ -186,6 +220,8 @@ class SignalRunner:
                 continue
             side = "C" if sig > 0 else "P"
             if side not in indc.get("sides", []):
+                continue
+            if not await self.vix_allows(indc["internal"], now):
                 continue
             eid = self.queue_alert(indc["name"], indc["internal"], side, candles[-1])
             if eid:
