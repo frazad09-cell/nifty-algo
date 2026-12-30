@@ -425,6 +425,56 @@ def vwap_pullback(candles: list[Candle], ctx: Context, trend_pct: float = 0.0032
     return out
 
 
+def noise_breakout(candles: list[Candle], ctx: Context, days: int = 14, mult: float = 1.0,
+                   start: str = "09:45", every_30: bool = False) -> list[int]:
+    """'Noise area' breakout after Zarattini, Aziz & Barbon, "Beat the Market" (2024).
+
+    For each time of day, sigma = average absolute move from the day's open over the previous `days` sessions.
+    Upper band = max(open, previous close) * (1 + mult*sigma); lower band = min(open, previous close) * (1 - mult*sigma)
+    (the gap widens the band, as in the paper). +1 on the first close above the upper band and above the day's
+    VWAP, -1 on the first close below the lower band and below VWAP; at most one signal per side per day,
+    from `start` on. VWAP is the day's average typical price (index candles have no volume).
+    With every_30 the check runs only on candles closing at :00 or :30, like the paper's half-hour checks."""
+    out = [0] * len(candles)
+    prev = ctx.get("prev_day") or {}
+    days_seen: dict[date, list[int]] = {}
+    for i, c in enumerate(candles):
+        days_seen.setdefault(c.start.astimezone(IST).date(), []).append(i)
+    order = sorted(days_seen)
+    hist: list[dict[str, float]] = []  # per past day: close time -> abs move from open
+    for d in order:
+        idx = days_seen[d]
+        day_open = float(candles[idx[0]].open)
+        moves: dict[str, float] = {}
+        ready = len(hist) >= days
+        pd_ = prev.get(d)
+        pc = float(pd_.close) if pd_ and pd_.close else day_open
+        top, bot = max(day_open, pc), min(day_open, pc)
+        tp_sum, n, fired = 0.0, 0, set()
+        for i in idx:
+            c = candles[i]
+            close_t = (c.start.astimezone(IST) + timedelta(minutes=5)).strftime("%H:%M")
+            cl = float(c.close)
+            moves[close_t] = abs(cl / day_open - 1)
+            tp_sum += (float(c.high) + float(c.low) + cl) / 3
+            n += 1
+            if not ready or close_t < start or (every_30 and close_t[3:] not in ("00", "30")):
+                continue
+            past = [h[close_t] for h in hist[-days:] if close_t in h]
+            if len(past) < days // 2:
+                continue
+            sigma = mult * sum(past) / len(past)
+            vwap = tp_sum / n
+            if "C" not in fired and cl > top * (1 + sigma) and cl > vwap:
+                out[i] = 1
+                fired.add("C")
+            elif "P" not in fired and cl < bot * (1 - sigma) and cl < vwap:
+                out[i] = -1
+                fired.add("P")
+        hist.append(moves)
+    return out
+
+
 _SESSION_OPEN_MIN = 9 * 60 + 15
 _FIVE = timedelta(minutes=5)
 
@@ -526,6 +576,10 @@ STRATEGIES: dict[str, StrategyDef] = {
                            vwap_pullback, 40, 7, False, ("hw",)),
     "vwap_pb_nohw": StrategyDef("vwap_pb_nohw", "Same VWAP pullback without the heavyweight check (to compare)",
                                 lambda c, ctx: vwap_pullback(c, ctx, use_hw=False), 40, 7, False),
+    "noise_brk": StrategyDef("noise_brk", "Noise-area breakout + VWAP (Zarattini/Aziz/Barbon), 1 per side a day",
+                             noise_breakout, 14 * 75, 25, False),
+    "noise_brk30": StrategyDef("noise_brk30", "Noise-area breakout + VWAP, checked only at :00/:30 (as in the paper)",
+                               lambda c, ctx: noise_breakout(c, ctx, every_30=True), 14 * 75, 25, False),
     "lvl_brk": StrategyDef("lvl_brk", "Daily breakout levels: CE above / PE below on a 5m close (set in Settings)",
                              daily_levels, 1, 7, True),
 }
