@@ -81,7 +81,7 @@ def test_engine_sends_entry_and_exit_messages(tmp_path, run):
         await h.push(t, "87")
         assert h.pos()["status"] == "CLOSED"
         assert len(fake.sent) == 1  # stop-loss exits are not sent (owner's choice)
-        h.clock.advance(300)
+        h.clock.advance(1900)
         await h.signal("C")
         t2 = h.pos()["instrument_token"]
         await h.push(t2, "100")
@@ -90,7 +90,7 @@ def test_engine_sends_entry_and_exit_messages(tmp_path, run):
         import dataclasses
 
         h.engine.settings = dataclasses.replace(h.engine.settings, notify_exits=True)
-        h.clock.advance(300)
+        h.clock.advance(1900)
         await h.signal("C")
         t3 = h.pos()["instrument_token"]
         await h.push(t3, "100")
@@ -109,8 +109,12 @@ def test_one_buy_message_per_contract_and_minute(tmp_path, run):
         t = h.pos()["instrument_token"]
         await h.push(t, "100")
         assert len(fake.sent) == 1 and "PAPER BUY" in fake.sent[0]
+        h.clock.advance(600)  # another strategy, same contract, 10 minutes later: still one message
+        await h.signal("C", indicator="c")
+        await h.push(t, "101")
+        assert len(fake.sent) == 1
         rows = h.db.all("SELECT status FROM positions")
-        assert [r["status"] for r in rows] == ["OPEN", "OPEN"]  # both paper trades still run
+        assert [r["status"] for r in rows] == ["OPEN", "OPEN", "OPEN"]  # both paper trades still run
     run(go())
 
 

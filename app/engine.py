@@ -396,15 +396,16 @@ class Engine:
         ).rowcount
         if n:
             self.plog(p["id"], "ENTRY", f"price={entry} qty={qty} stop={st.stop_price}")
-            # several strategies often buy the same contract on the same candle; the group sees no strategy
-            # names, so send one message per contract and minute
-            key = (p.get("tradingsymbol"), ist(at).strftime("%Y-%m-%d %H:%M"))
-            sent = self.__dict__.setdefault("_entry_msgs", set())
-            if key not in sent:
-                sent.add(key)
-                if len(sent) > 200:
-                    sent.clear()
-                    sent.add(key)
+            # several strategies often buy the same contract within minutes; the group sees no strategy names,
+            # so send one message per contract per 30 minutes
+            sym = p.get("tradingsymbol")
+            last = self.__dict__.setdefault("_entry_msgs", {})
+            prev_at = last.get(sym)
+            if prev_at is None or abs((at - prev_at).total_seconds()) >= 30 * 60:
+                last[sym] = at
+                if len(last) > 200:
+                    last.clear()
+                    last[sym] = at
                 self._phone(entry_text, p, entry, qty, st.stop_price, ist(at).strftime("%H:%M"))
             return st
         return None

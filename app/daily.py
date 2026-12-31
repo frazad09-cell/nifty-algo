@@ -129,7 +129,8 @@ class DailyRoutine:
                 await n.send_now(self.summary_text(now))
 
         await n.poll_seen()
-        await n.resend_unseen(_time.time())
+        if getattr(self.st.settings, "notify_resend", False):  # off: resends looked like new signals in the group
+            await n.resend_unseen(_time.time())
 
     # ---------------------------------------------------------------- loop
     async def _loop(self) -> None:

@@ -70,6 +70,7 @@ class Settings:
     telegram_chat_id: str | None = field(default=None, repr=False)
     notify_attention: bool = False  # phone message when a position needs attention (turn on before going live)
     notify_summary: bool = False  # 15:35 P&L summary on the phone
+    notify_resend: bool = False  # send unseen phone messages again (up to 3 times)
     notify_exits: bool = False  # phone message when a target is hit
     notify_daily: bool = False  # morning brief, plan-time reminders and saved-levels messages on the phone
 
@@ -135,6 +136,7 @@ def load_settings() -> Settings:
         telegram_chat_id=_get("TELEGRAM_CHAT_ID"),
         notify_attention=(_get("NOTIFY_ATTENTION") or "").lower() in ("1", "true", "yes"),
         notify_summary=(_get("NOTIFY_SUMMARY") or "").lower() in ("1", "true", "yes"),
+        notify_resend=(_get("NOTIFY_RESEND") or "").lower() in ("1", "true", "yes"),
         notify_exits=(_get("NOTIFY_EXITS") or "").lower() in ("1", "true", "yes"),
         notify_daily=(_get("NOTIFY_DAILY") or "").lower() in ("1", "true", "yes"),
         lots=_int("LOTS", 1),
