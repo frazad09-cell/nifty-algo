@@ -49,6 +49,7 @@ class Params:
     skip_weekdays: frozenset = frozenset()  # no new entries on these weekdays (0=Mon ... 1=Tue = NIFTY expiry)
     max_signal_candle_pct: float = 0  # skip a signal whose 5m candle range (high-low) is above this % of price
     min_vix: float = 0  # trade only on days when India VIX opened at or above this (needs ctx["vix"])
+    max_cpr_width_pct: float = 0  # skip days whose CPR (from the previous day's H/L/C) is wider than this % of pivot
 
     @property
     def qty(self) -> int:
@@ -159,6 +160,10 @@ def simulate_strategy(key: str, candles: list[Candle], ctx: dict, p: Params) -> 
                 continue
             if p.max_signal_candle_pct and (c.high - c.low) * 100 / c.close > p.max_signal_candle_pct:
                 continue  # the move already happened inside the signal candle: entering now chases it
+            if p.max_cpr_width_pct:
+                pd_ = (ctx.get("prev_day") or {}).get(d)
+                if pd_ is None or cpr_width_pct(pd_) > p.max_cpr_width_pct:
+                    continue
             if p.min_vix:
                 v = (ctx.get("vix") or {}).get(d)
                 if v is None or v < p.min_vix:
@@ -274,6 +279,8 @@ def compare_variants(base: Params, has_vix: bool = False) -> list[tuple[str, Par
     add("Cooldown 30 min after a loss", cooldown_after_loss_min=max(base.cooldown_after_loss_min, 30))
     for pct in (0.2, 0.3):
         add(f"Skip if the signal candle is bigger than {pct}%", max_signal_candle_pct=pct)
+    for w in (0.25, 0.4):
+        add(f"Skip days with a CPR wider than {w}%", max_cpr_width_pct=w)
     if has_vix:
         for v in (12, 13, 14):
             add(f"India VIX at open >= {v}", min_vix=v)
@@ -317,6 +324,13 @@ def compare(candles: list[Candle], daily: list[Candle], keys: list[str], base: P
     last = candles[-1].start.astimezone(IST).strftime("%d-%b-%Y") if candles else ""
     return {"rows": rows, "from": first, "to": last, "sessions": len(dates),
             "split": cut.strftime("%d-%b-%Y") if cut else "", "variants": [v[0] for v in compare_variants(base)]}
+
+
+def cpr_width_pct(pd_) -> float:
+    """Width of the central pivot range (|TC - BC|) as % of the pivot, from one day's high/low/close."""
+    h, lo, c = float(pd_.high), float(pd_.low), float(pd_.close)
+    pivot = (h + lo + c) / 3
+    return abs((h + lo) / 2 - pivot) * 2 * 100 / pivot
 
 
 INDIA_VIX_TOKEN = 264969

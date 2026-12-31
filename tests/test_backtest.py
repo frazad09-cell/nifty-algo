@@ -352,6 +352,10 @@ def test_big_signal_candle_and_vix_filters(monkeypatch):
     assert len(bt.simulate_strategy("t", candles, {"vix": {d: 13.5}}, bt.Params(min_vix=13))) == 1
     assert bt.simulate_strategy("t", candles, {"vix": {d: 12.4}}, bt.Params(min_vix=13)) == []
     assert bt.simulate_strategy("t", candles, {}, bt.Params(min_vix=13)) == []  # no VIX data: no trade
+    narrow, wide = bt.DayHLC(24050, 23950, 24000), bt.DayHLC(24200, 23800, 24150)
+    assert round(bt.cpr_width_pct(narrow), 3) == 0.0 and bt.cpr_width_pct(wide) > 0.4
+    assert len(bt.simulate_strategy("t", candles, {"prev_day": {d: narrow}}, bt.Params(max_cpr_width_pct=0.25))) == 1
+    assert bt.simulate_strategy("t", candles, {"prev_day": {d: wide}}, bt.Params(max_cpr_width_pct=0.25)) == []
     labels = [lbl for lbl, _ in bt.compare_variants(bt.Params(), has_vix=True)]
     assert "India VIX at open >= 13" in labels and "Skip if the signal candle is bigger than 0.2%" in labels
     assert not any("VIX" in lbl for lbl, _ in bt.compare_variants(bt.Params()))
